@@ -932,6 +932,28 @@ def input_backend() -> str:
     return backend
 
 
+def native_deck_evdev_ready(root: Path) -> bool:
+    """Keep a mapped Deck evdev pad available through the frontend-to-game handoff."""
+    if "SDL_JOYSTICK_HIDAPI_STEAMDECK" in os.environ or input_backend() != "native":
+        return False
+    mode = runpy.run_path(str(Path(__file__).with_name("input-session.py")))["detect_session_mode"]()
+    if mode != "desktop-kde":
+        return False
+    tools = str(root.parents[1] / "tools/roms")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    try:
+        import controller_session
+        decks = [row for row in controller_session.input_inventory()
+                 if row["kind"] == "deck" and (row["vendor"], row["product"]) == (0x28DE, 0x1205)]
+        if not decks:
+            return False
+        pads = controller_session.source_gamepads()
+        return any(controller_session.source_mapping(deck, pads) for deck in decks)
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return False
+
+
 def run_session(root: Path, command: list[str], system_id: str | None = None) -> int:
     """Use the existing Steam lease for ES-DE and direct emulator launches."""
     if command and command[0] == "--":
@@ -961,6 +983,10 @@ def run_session(root: Path, command: list[str], system_id: str | None = None) ->
             import save_journey
             return save_journey.run_unrouted(root.parents[1], command, os.environ.copy(),
                 json.loads(os.environ["EMUATLAS_RETROARCH_JOURNEY"]))
+        if not system_id and native_deck_evdev_ready(root):
+            print("[CONTROLE] Steam Deck por SDL/evdev para manter o mesmo dispositivo durante o jogo.", flush=True)
+            env = dict(os.environ, SDL_JOYSTICK_HIDAPI_STEAMDECK="0")
+            return subprocess.run(command, check=False, env=env).returncode
         return subprocess.run(command, check=False).returncode
     helper = [sys.executable, str(Path(__file__).resolve()), "--root", str(root)]
     ensure_recovery_guard(root)
@@ -1019,6 +1045,7 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("input-backend", help="consulta a entrada native (padrão) ou steam selecionada")
+    commands.add_parser("native-deck-evdev", help="verifica se o Deck tem um gamepad SDL/evdev utilizável no KDE")
     commands.add_parser("status", help="diagnóstico somente leitura")
     commands.add_parser("ensure", help="instala/configura Steam Input uma vez e garante cliente ativo")
     commands.add_parser("open-desktop", help="abre no Steam a configuração Desktop/Gamepad do Steam Deck")
@@ -1047,6 +1074,8 @@ def main() -> int:
         if args.command == "input-backend":
             print(input_backend())
             return 0
+        if args.command == "native-deck-evdev":
+            return 0 if native_deck_evdev_ready(root) else 1
         if args.command == "controller-prepare":
             prepare_emulator_controls(root, args.system_id, require_gamepad=args.require_gamepad)
             return 0

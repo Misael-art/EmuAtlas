@@ -17,15 +17,14 @@ report() {
 
 show_error() {
     local message="$1"
+    report "$message"
     # F03: diagnostic/CI callers (Preview, installer) set ESDE_NONINTERACTIVE=1 and read stderr.
     if [[ "${ESDE_NONINTERACTIVE:-0}" == 1 ]]; then
-        report "$message"
+        return 0
     elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v kdialog >/dev/null 2>&1; then
         kdialog --error "$message" --title 'ES-DE — biblioteca de ROMs'
     elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v zenity >/dev/null 2>&1; then
         zenity --error --text "$message" --title 'ES-DE — biblioteca de ROMs'
-    else
-        report "$message"
     fi
 }
 
@@ -69,6 +68,11 @@ write_desktop_entry() {
     local escaped_launcher temporary
     check_desktop_destination "$destination" || return 1
     escaped_launcher="$(desktop_exec_quote "$LAUNCHER")"
+    if [[ -f "$destination" && -x "$destination" ]] \
+        && grep -Fqx -- "Exec=$escaped_launcher" "$destination" \
+        && grep -Fqx -- "Path=$SCRIPT_DIR" "$destination"; then
+        return 0
+    fi
     temporary="$(mktemp "${destination}.XXXXXX")" || return 1
     if ! cat > "$temporary" <<EOF
 [Desktop Entry]
@@ -244,33 +248,33 @@ if ! python3 "$FRONTEND_STRUCTURER" --ensure-installation; then
     exit 1
 fi
 
+# The pinned AppImage supports launching from a temporary extraction without FUSE.
+# Keep extraction on the portable volume, including when the host uses tmpfs.
+APP_COMMAND=(env "TMPDIR=$SCRIPT_DIR" APPIMAGELAUNCHER_DISABLE=1
+    "$APP_IMAGE" --appimage-extract-and-run)
+
 # The frontend's utility flags do not open a window and should not rewrite its display preference.
 case "${1:-}" in
     --version|-v|--help|-h)
-        export APPIMAGELAUNCHER_DISABLE=1
-        exec "$APP_IMAGE" "$@"
+        exec "${APP_COMMAND[@]}" "$@"
         ;;
     *)
         select_display "$@" || exit 1
         ;;
 esac
 
-# Restore the native command projection after moving the library between hosts.
-if ! projection_output="$(python3 "$SCRIPT_DIR/../../tools/roms/portable_emulator.py" --prepare-frontends --apply 2>&1)"; then
-    show_error "Comandos de emulação do ES-DE não puderam ser preparados: ${projection_output}"
-    exit 1
-fi
-
-# F02: a new platform/category gets only its managed relative ES-DE aliases (idempotent, locked,
-# frontends closed); an occupied or divergent alias blocks with the cause instead of being replaced.
+# The native projection validates media aliases before preparing ES-DE settings.
+# Create missing managed links first. Occupied or divergent paths still block startup.
 if ! aliases_output="$(python3 "$SCRIPT_DIR/../../tools/roms/romtool.py" media esde aliases ensure 2>&1 >/dev/null)"; then
     show_error "Aliases de mídia ES-DE não puderam ser preparados: ${aliases_output}"
     exit 1
 fi
-if ! python3 "$ROM_DIRECTORY_CONFIGURATOR" --preflight; then
-    show_error 'O preflight de saídas recusou a configuração. Um fluxo gerenciado não abre com destino fora da mídia canônica.'
+if ! projection_output="$(python3 "$SCRIPT_DIR/../../tools/roms/portable_emulator.py" --prepare-frontends --apply 2>&1)"; then
+    show_error "Comandos de emulação do ES-DE não puderam ser preparados: ${projection_output}"
     exit 1
 fi
+# ES-DE checks its own canonical roots. The Skraper launcher preflights Skraper outputs.
+configure_library --check || exit 1
 if ! recovery_output="$(python3 "$SCRIPT_DIR/../../tools/roms/romtool.py" media session recover 2>&1)"; then
     show_error "$recovery_output"
     exit 1
@@ -280,9 +284,8 @@ if ! theme_output="$(python3 "$FRONTEND_STRUCTURER" --prepare-theme 2>&1)"; then
     show_error "Não foi possível preparar o tema compartilhado do ES-DE: ${theme_output}"
     exit 1
 fi
-export APPIMAGELAUNCHER_DISABLE=1
 # Shared input routing defaults to native keyboard/gamepads; Steam is opt-in.
 exec python3 "$SCRIPT_DIR/../RetroFE/Tools/launchers/retrofe/steam-input.py" \
     --root "$SCRIPT_DIR/../RetroFE" session-run -- \
     python3 "$SCRIPT_DIR/../../tools/roms/romtool.py" media session run --client esde -- \
-    "$APP_IMAGE" "${DISPLAY_ARGUMENTS[@]}" "$@"
+    "${APP_COMMAND[@]}" "${DISPLAY_ARGUMENTS[@]}" "$@"

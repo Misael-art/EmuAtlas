@@ -118,6 +118,7 @@ class InputRecoveryUnitTests(unittest.TestCase):
             with patch.object(self.steam_input, "ensure_recovery_guard") as guard, \
                  patch.object(self.steam_input, "find_steam") as find, \
                  patch.object(self.steam_input.steam_desktop_session, "snapshot") as snapshot, \
+                 patch.object(self.steam_input, "native_deck_evdev_ready", return_value=False), \
                  patch.object(self.steam_input.runpy, "run_path") as inspect, \
                  patch.object(self.steam_input.subprocess, "run", return_value=subprocess.CompletedProcess([], 7)) as run:
                 self.assertEqual(self.steam_input.run_session(self.home, ["--", "frontend"]), 7)
@@ -127,6 +128,30 @@ class InputRecoveryUnitTests(unittest.TestCase):
             find.assert_not_called()
             snapshot.assert_not_called()
             inspect.assert_not_called()
+
+    def test_native_frontend_keeps_mapped_deck_evdev_available_for_the_game(self):
+        router = unittest.mock.Mock()
+        router.input_inventory.return_value = [{"kind": "deck", "vendor": 0x28DE, "product": 0x1205}]
+        router.source_mapping.return_value = {"a": "b0"}
+        mode = unittest.mock.Mock(return_value="desktop-kde")
+        root = PROJECT / "frontend/RetroFE"
+        with patch.dict(os.environ, {"RETROFE_INPUT_BACKEND": "native"}), \
+             patch.dict(sys.modules, {"controller_session": router}), \
+             patch.object(self.steam_input.runpy, "run_path", return_value={"detect_session_mode": mode}), \
+             patch.object(self.steam_input.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            os.environ.pop("SDL_JOYSTICK_HIDAPI_STEAMDECK", None)
+            self.assertEqual(self.steam_input.run_session(root, ["frontend"]), 0)
+            self.assertEqual(run.call_args.kwargs["env"]["SDL_JOYSTICK_HIDAPI_STEAMDECK"], "0")
+            self.assertNotIn("SDL_JOYSTICK_HIDAPI_STEAMDECK", os.environ)
+            router.source_mapping.return_value = None
+            self.assertFalse(self.steam_input.native_deck_evdev_ready(root))
+            mode.return_value = "big-picture"
+            router.input_inventory.reset_mock()
+            self.assertFalse(self.steam_input.native_deck_evdev_ready(root))
+            router.input_inventory.assert_not_called()
+            mode.return_value = "desktop-kde"
+            with patch.dict(os.environ, {"SDL_JOYSTICK_HIDAPI_STEAMDECK": "1"}):
+                self.assertFalse(self.steam_input.native_deck_evdev_ready(root))
 
     def test_explicit_native_takes_precedence_over_inherited_steam_token(self):
         with patch.dict(os.environ, {"RETROFE_INPUT_BACKEND": "native",

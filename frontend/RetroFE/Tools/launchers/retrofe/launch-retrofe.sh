@@ -337,6 +337,15 @@ write_desktop_entry() {
     local destination="$1"
     local escaped_launcher temporary
     escaped_launcher="$(desktop_exec_quote "$LAUNCHER")"
+    if [[ -L "$destination" ]]; then
+        report "[AVISO] Atalho RetroFE ignorado: o destino é um symlink preexistente: $destination"
+        return 1
+    fi
+    if [[ -f "$destination" && -x "$destination" ]] \
+        && grep -Fqx -- "Exec=$escaped_launcher" "$destination" \
+        && grep -Fqx -- "Path=$ROOT" "$destination"; then
+        return 0
+    fi
     temporary="$(mktemp "${destination}.XXXXXX")" || return 1
     cat > "$temporary" <<EOF
 [Desktop Entry]
@@ -1199,6 +1208,13 @@ report "[ROMS/MÍDIA] $MEDIA_SETUP_OUTPUT"
 # retains the lease; close here so Steam/emulators cannot inherit and strand it.
 exec {RETROFE_MEDIA_SESSION_FD}>&-
 unset RETROFE_MEDIA_SESSION_FD
+
+# Opening the Deck via SDL HIDAPI hides the evdev gamepad from the game router.
+if [[ "$RETROFE_INPUT_BACKEND" == 'native' ]] \
+    && python3 "$STEAM_INPUT_TOOL" --root "$ROOT" native-deck-evdev; then
+    export SDL_JOYSTICK_HIDAPI_STEAMDECK=0
+    report '[CONTROLE] Steam Deck por SDL/evdev para manter o mesmo dispositivo durante o jogo.'
+fi
 
 # Refresh the theme's presentation links after the canonical media preflight.
 # This runs before Desktop suspension; a conflict leaves the host usable.

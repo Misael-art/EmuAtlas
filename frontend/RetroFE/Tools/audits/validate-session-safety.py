@@ -196,6 +196,18 @@ class SafetyTests(unittest.TestCase):
         root,_ = self.fixture()
         with (root/"controls.conf").open("a") as out:out.write("\nrandom = F10\n")
         with self.assertRaises(RuntimeError):panel.navigation_contract(root,"aura-memorias")
+
+    def test_f10_without_xinput_opens_once_only_with_frontend_focused(self):
+        instance = self.panel_instance()
+        instance.target = argparse.Namespace(window_id="frontend")
+        instance.keyboard = None
+        instance.options_key_down = False
+        instance.is_options_key_down = Mock(side_effect=[True, True, False, True, True])
+        with patch.object(panel.windows, "active_window_id", side_effect=["desktop", "frontend"]):
+            for _ in range(5):
+                instance.poll_options_key()
+        instance.show.assert_called_once_with()
+
     def test_opening_key_cannot_immediately_close_new_panel(self):
         instance=panel.OptionsPanel.__new__(panel.OptionsPanel)
         instance.opened=True;instance.busy=False;instance.closing=None;instance.ignore_until=101

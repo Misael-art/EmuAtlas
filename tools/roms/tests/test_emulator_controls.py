@@ -340,8 +340,21 @@ class LaunchEnvelopeTests(unittest.TestCase):
         self.assertIsNone(run.call_args.kwargs["env"])
 
     def test_both_frontends_resolve_to_the_same_launcher(self):
-        profile = json.loads((PROJECT / controls.PROFILE).read_text())
-        projected, covered = controls.esde_projection(PROJECT, profile)
+        templates = PROJECT / "tools/distribution/templates"
+        profile = json.loads((templates / controls.PROFILE).read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            catalog = Path("frontend/RetroFE/Config/platform-catalog.json")
+            (root / catalog).parent.mkdir(parents=True)
+            (root / catalog).write_bytes((templates / catalog).read_bytes())
+            custom = root / "frontend/ES-DE/UserData/custom_systems/es_systems.xml"
+            custom.parent.mkdir(parents=True)
+            custom.write_text(
+                '<systemList><system><name>psvita</name>'
+                '<command label="Personalizado">custom-psvita %ROM%</command>'
+                '</system></systemList>'
+            )
+            projected, covered = controls.esde_projection(root, profile)
         systems = ET.fromstring(projected[0][1])
         for sid in ["psx", "ps2", "gc", "nds", "snes", "mastersystem", "switch2"]:
             self.assertIn(sid, covered)
@@ -349,6 +362,7 @@ class LaunchEnvelopeTests(unittest.TestCase):
             self.assertIn("%EMULATOR_EMULATION-PROJECT%", command)
             self.assertTrue(command.endswith("--item %ROM%"))
         self.assertNotIn("psvita", covered)
+        self.assertEqual(systems.find("system[name='psvita']/command").text, "custom-psvita %ROM%")
         self.assertIn("wiiware", covered)
         self.assertIn(".3ds", systems.find("system[name='n3ds']/extension").text.split())
 

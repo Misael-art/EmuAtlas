@@ -123,12 +123,6 @@ class OptionsPanel:
                     self.sdl.close()
                     self.window.destroy()
                     raise RuntimeError("O Start observado conflita com uma ação do RetroFE.")
-        try:
-            self.keyboard = inputs.X11KeyboardInput()
-        except Exception:
-            self.sdl.close()
-            self.window.destroy()
-            raise
         self.sdl.lib.SDL_JoystickNumButtons.argtypes = [ctypes.c_void_p]
         self.sdl.lib.SDL_JoystickNumButtons.restype = ctypes.c_int
         self.sdl.lib.SDL_JoystickGetButton.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -143,8 +137,25 @@ class OptionsPanel:
         self.xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
         self.xlib.XOpenDisplay.restype = ctypes.c_void_p
         self.xlib.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        self.xlib.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        self.xlib.XKeysymToKeycode.restype = ctypes.c_ubyte
+        self.xlib.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        self.xlib.XStringToKeysym.restype = ctypes.c_ulong
         self.xlib.XCloseDisplay.argtypes = [ctypes.c_void_p]
         self.xdisplay = self.xlib.XOpenDisplay(None)
+        if not self.xdisplay:
+            self.sdl.close()
+            self.window.destroy()
+            raise RuntimeError("Options não conseguiu consultar o teclado X11/XWayland.")
+        self.options_keycode = self.xlib.XKeysymToKeycode(
+            self.xdisplay, self.xlib.XStringToKeysym(OPTIONS_KEY.encode()))
+        self.options_key_down = self.is_options_key_down()
+        self.keyboard = None
+        if all(shutil.which(name) for name in ("xinput", "xmodmap")):
+            try:
+                self.keyboard = inputs.X11KeyboardInput()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                print(f"[Opções] XInput2 indisponível: {exc}", file=sys.stderr, flush=True)
         self.window.title("RetroFE Options")
         # A managed dialog is essential on KWin/XWayland. override_redirect can
         # appear above SDL while keyboard focus remains in the frontend.
@@ -180,7 +191,8 @@ class OptionsPanel:
         self.preferences = {"schema": 1, "revision": 0, "slots": None, "models": {}}
         self.last_player_scan = 0.0
         self.window.after(30, self.tick)
-        self.log("ready", options_key=OPTIONS_KEY, options_button=OPTIONS_BUTTON)
+        self.log("ready", options_key=OPTIONS_KEY, options_button=OPTIONS_BUTTON,
+                 keyboard="XInput2" if self.keyboard else "XQueryKeymap")
 
     def refresh_players(self):
         rows = self.routing.input_inventory()
@@ -304,13 +316,36 @@ class OptionsPanel:
         self.draw()
         self.log("open", screen=screen, geometry=geometry.as_dict())
 
+    def read_keyboard_state(self):
+        keymap = (ctypes.c_ubyte * 32)()
+        self.xlib.XQueryKeymap(self.xdisplay, keymap)
+        return keymap
+
+    def is_options_key_down(self):
+        byte, bit = divmod(self.options_keycode, 8)
+        return bool(self.options_keycode and self.read_keyboard_state()[byte] & (1 << bit))
+
+    def poll_options_key(self):
+        if self.keyboard:
+            try:
+                self.keyboard.poll(self.event if (self.opened or self.front_active) else None, {})
+                return
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                self.log("input-failed", reason=str(exc), keyboard="XQueryKeymap")
+                self.keyboard.close()
+                self.keyboard = None
+                self.options_key_down = self.is_options_key_down()
+        pressed = self.is_options_key_down()
+        rising = pressed and not self.options_key_down
+        self.options_key_down = pressed
+        if rising and not self.opened:
+            self.front_active = windows.active_window_id() == self.target.window_id
+            self.event("XQueryKeymap", [OPTIONS_KEY], [])
+
     def release_buttons(self):
         self.sdl.lib.SDL_JoystickUpdate()
-        keymap = (ctypes.c_ubyte * 32)()
-        if self.xdisplay:
-            self.xlib.XQueryKeymap(self.xdisplay, keymap)
-            if any(keymap):
-                return False
+        if any(self.read_keyboard_state()):
+            return False
         for d in self.sdl.devices.values():
             handle = d["handle"]
             if any(self.sdl.lib.SDL_JoystickGetButton(handle, b)
@@ -390,7 +425,7 @@ class OptionsPanel:
                 self.show()
             return
         if not source.startswith("SDL"):
-            return  # Focused Tk handles keyboard once; XInput2 is the global opener.
+            return  # Focused Tk owns keyboard navigation inside Options.
         self.ignore_until = now + .13
         mapped = "gamepad:mapped" in tokens
         if "gamepad:start" in tokens or "gamepad:b" in tokens or (not mapped and (OPTIONS_BUTTON in tokens or "joyButton1" in tokens)):
@@ -525,12 +560,7 @@ class OptionsPanel:
                     self.width, self.height = rect.width, rect.height
                     self.window.geometry(f"{rect.width}x{rect.height}{rect.x:+d}{rect.y:+d}")
                     self.drawn = None
-        try:
-            self.keyboard.poll(self.event if (self.opened or self.front_active) else None, {})
-        except Exception as exc:
-            self.log("input-failed", reason=str(exc))
-            self.window.quit()
-            return
+        self.poll_options_key()
         self.sdl.poll(self.event if (self.opened or self.front_active) else None, {})
         players = {self.routing.device_key(row): n for n, path in enumerate(self.player_order)
                    for row in self.player_devices if row['path'] == path}
@@ -583,8 +613,8 @@ def main():
         print(json.dumps(emulator_controls.prepare_retrofe(args.root.resolve().parents[1])))
         return
     if args.check or args.check_contract:
-        if args.check and (not windows.backend_available() or not all(shutil.which(name) for name in ("xinput", "xmodmap"))):
-            raise RuntimeError("Options requer backend X11/XWayland, wmctrl, xdotool, xprop, xinput e xmodmap.")
+        if args.check and not windows.backend_available():
+            raise RuntimeError("Options requer backend X11/XWayland, wmctrl, xdotool e xprop.")
         theme, _ = navigation_contract(args.root, args.theme)
         if args.check:
             controller_backend(args.root)
@@ -610,7 +640,8 @@ def main():
     finally:
         if args.ready_file:
             args.ready_file.unlink(missing_ok=True)
-        panel.keyboard.close()
+        if panel.keyboard:
+            panel.keyboard.close()
         panel.mobile.close()
         panel.sdl.close()
         panel.feedback.close()
