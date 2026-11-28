@@ -502,6 +502,45 @@ class JourneyTests(unittest.TestCase):
         backend.store.rows.assert_not_called()
         shelf.close()
 
+    def test_opening_shelf_does_not_pause_and_y_requests_save_after_release(self):
+        from unittest.mock import Mock
+        shelf = ui.SaveShelf.__new__(ui.SaveShelf)
+        shelf.expanded = shelf.release_gate = False
+        shelf.loading = shelf.editor = None
+        shelf.pad_down = set()
+        shelf.backend = Mock()
+        shelf.draw = Mock()
+        shelf.controller({"back", "y"})
+        shelf.backend.request.assert_not_called()
+        shelf.controller(set())
+        shelf.controller({"y"})
+        shelf.backend.request.assert_called_once_with("save")
+
+    def test_manual_save_waits_for_a_valid_new_state(self):
+        from unittest.mock import Mock
+        session = self.session()
+        session.subject = session.content.stem
+        session.status = "PLAYING"
+        session.send = Mock()
+        session.begin_save(20)
+        session.send.assert_called_once_with("SAVE_STATE")
+        self.assertIn("aguardando", session.message)
+        self.assertEqual(session.store.count(), 0)
+        self.source.write_bytes(b"new-state")
+        with patch.object(m, "validate_state", return_value="validated"):
+            session.capture(self.source, "state")
+        self.assertIsNone(session.manual_save)
+        self.assertEqual(session.store.count(), 1)
+        self.assertIn("preservada", session.message)
+
+    def test_side_gutter_uses_core_aspect_with_safe_fallback(self):
+        session = self.session()
+        session.lines.put("[INFO] [Core] Geometry: 256x192, Aspect: 1.524, FPS: 59.92,\n")
+        session.read_status()
+        self.assertEqual(session.side_gutter((0, 0, 2560, 1080)), 457)
+        session.config["video_force_aspect"] = "false"
+        self.assertEqual(session.side_gutter((0, 0, 2560, 1080)), 0)
+
     def test_closing_shelf_clears_its_persistent_shortcut_legend(self):
         from unittest.mock import Mock
         feedback = Mock()

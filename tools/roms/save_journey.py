@@ -500,6 +500,8 @@ class RetroArchSession:
         self.message = ""
         self.errors = []
         self.last_resume = None
+        self.video_aspect = None
+        self.manual_save = None
         self.revision = 0
         self.actions = queue.Queue(maxsize=32)
         self.lines = queue.Queue(maxsize=256)
@@ -614,6 +616,10 @@ class RetroArchSession:
         versions = re.findall(r"RetroArch (\d+\.\d+(?:\.\d+)?)", self.latest_log)
         if versions:
             self.version = versions[-1]
+        for match in re.finditer(r"\[Core\] Geometry: (\d+)x(\d+), Aspect: (\d+(?:\.\d+)?),", self.latest_log):
+            width, height, aspect = match.groups()
+            if int(height) and 0 < float(aspect) < 10:
+                self.video_aspect = max(float(aspect), int(width)/int(height))
         if self.latest_log.rfind("GET_STATUS CONTENTLESS") > max(
                 self.latest_log.rfind("GET_STATUS PLAYING"), self.latest_log.rfind("GET_STATUS PAUSED")):
             self.status, self.subject = "CONTENTLESS", ""
@@ -624,6 +630,31 @@ class RetroArchSession:
             if path.is_relative_to(expected):
                 safe_path(self.root, path.relative_to(self.root))
                 self.native_paths[kind] = path
+
+    def side_gutter(self, geometry):
+        """Conservatively bound the horizontal space outside RetroArch's viewport."""
+        if (not geometry or self.video_aspect is None
+                or self.config.get("video_force_aspect") == "false"
+                or self.config.get("aspect_ratio_index") not in (None, "")
+                or any(self.config.get(key) not in (None, "", "0")
+                       for key in ("custom_viewport_width", "custom_viewport_height"))):
+            return 0
+        return max(0, int((geometry[2] - geometry[3]*self.video_aspect)/2))
+
+    def begin_save(self, now):
+        if not self.supports_states:
+            raise ValueError("Este core não oferece save states.")
+        if self.subject != self.content.stem or self.status not in {"PLAYING", "PAUSED"}:
+            raise ValueError("O RetroArch ainda não confirmou o jogo ativo.")
+        if self.manual_save or self.load_pending or self.load_requested is not None or self.battery_pending:
+            raise ValueError("Aguarde a gravação ou retomada em andamento.")
+        if shutil.disk_usage(self.store.directory).free < MIN_FREE + MAX_PAYLOAD*3:
+            raise ValueError("Sem espaço para preservar a gravação com a reserva de 10 GiB.")
+        before = {path: signature(path) for path, kind in self.paths().items() if kind == "state"}
+        self.send("SAVE_STATE")
+        self.manual_save = {"before": before, "deadline": now+12}
+        self.message = "Gravando… aguardando o arquivo do RetroArch."
+        self.revision += 1
 
     def paths(self):
         result = {}
@@ -693,6 +724,12 @@ class RetroArchSession:
             thumbnail.stat().st_mtime_ns >= source.stat().st_mtime_ns - 50_000_000) else None
         sequence = self.store.capture(source, kind,
             {**self.metadata(source, kind, legacy), "container_validation": validation}, preview)
+        if (kind == "state" and not legacy and self.manual_save
+                and self.manual_save["before"].get(source) != signature(source)):
+            self.manual_save = None
+            if sequence is None:
+                self.message = "Save state confirmado · conteúdo já preservado no histórico."
+                self.revision += 1
         if sequence is None:
             return
         self.revision += 1
@@ -707,8 +744,8 @@ class RetroArchSession:
         elif (not legacy and self.child and self.child.poll() is None and
               self.subject == self.content.stem and self.status in {"PLAYING", "PAUSED"}):
             requested = time.monotonic()
-            if self.load_pending is not None or self.load_requested is not None:
-                self.message = f"Save #{sequence} preservado durante a retomada"
+            if self.load_pending is not None or self.load_requested is not None or self.manual_save:
+                return
             elif self.supports_states and shutil.disk_usage(self.store.directory).free >= MIN_FREE + MAX_PAYLOAD*3:
                 in_flight = bool(self.battery_pending)
                 self.battery_pending.append((sequence, requested))
@@ -960,7 +997,9 @@ class RetroArchSession:
                     self.message = "Save interno preservado · core sem confirmação de state acompanhante"
                 try:
                     action, value = self.actions.get_nowait()
-                    if action == "load":
+                    if action == "save":
+                        self.begin_save(now)
+                    elif action == "load":
                         self.load_requested = value
                         self.last_load_outcome = "pending"
                     elif action == "pause":
@@ -993,7 +1032,12 @@ class RetroArchSession:
                 if not self.pause_wanted and self.paused_by_us and self.status == "PAUSED":
                     self.send("PAUSE_TOGGLE")
                     self.paused_by_us = False
-                if self.load_requested is not None and not self.battery_pending and not self.preview_pending:
+                if self.manual_save and now >= self.manual_save["deadline"]:
+                    self.manual_save = None
+                    self.message = "O RetroArch não confirmou a gravação. Confira o jogo e tente de novo."
+                    self.revision += 1
+                if (self.load_requested is not None and not self.manual_save
+                        and not self.battery_pending and not self.preview_pending):
                     sequence = self.load_requested
                     self.load_requested = None
                     try:

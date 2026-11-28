@@ -265,6 +265,10 @@ class SessionFeedback:
         x, y, width, height = geometry
         self.scale = s = max(.65, min(width / 1280, height / 800, 1.4))
         margin = round(min(width, height) * .035)
+        if getattr(self, "side_gutter", None) is not None:
+            available = self.side_gutter - 2*margin
+            self.scale = s = min(s, available/480)
+            width, x = self.side_gutter, x+width-self.side_gutter
         self.card_width = cw = min(width - margin * 2, round(480 * s))
         self.row_height = round(80 * s)
         self.name_font = tkfont.Font(self.master, family="Noto Sans", size=-max(12, round(16*s)), weight="bold")
@@ -284,11 +288,12 @@ class SessionFeedback:
             self.header_height += round(44*s)
         footer_height = round(38 * s)
         content_height = round((410 if pairing else 440) * s) if pairing or self.picker else row_count * self.row_height
-        body_height = min(content_height, round(height * .82) - self.header_height - footer_height)
-        self.toast_height = th = self.header_height + body_height + footer_height
         save_hint = getattr(self, "save_journey_hint", "") if self.game else ""
         deck = self.game and any(self.devices.get(key, {}).get("kind") == "deck" for key in self.ports)
         hh = round((88 + (24 if deck else 0) + (28 if save_hint else 0) if self.game else 70) * s)
+        max_toast = min(round(height * .82), height - 3*margin - hh)
+        body_height = max(1, min(content_height, max_toast - self.header_height - footer_height))
+        self.toast_height = th = self.header_height + body_height + footer_height
         self.toast.geometry(f"{cw}x{th}{x + width - margin - cw:+d}{y + margin:+d}")
         self.hint.geometry(f"{cw}x{hh}{x + width - margin - cw:+d}{y + height - margin - hh:+d}")
         self.body.place(x=round(14*s), y=self.header_height, width=cw-round(28*s), height=body_height)
@@ -603,7 +608,7 @@ class SessionFeedback:
             c.create_text(bw/2, 370*s, text='Clique no endereço para trocar a interface de rede', fill=MUTED, font=self.small_font)
         c.configure(scrollregion=(0, 0, bw, 398*s))
 
-    def update(self, focused, geometry, now=None):
+    def update(self, focused, geometry, now=None, *, side_gutter=None):
         now = time.monotonic() if now is None else now
         results = getattr(self, 'pairing_results', None)
         if results is not None:
@@ -628,7 +633,12 @@ class SessionFeedback:
             self.pairing = None
             self.notice = 'QR Code expirou. Clique em Adicionar para gerar outro.'
             self.drawn = None
-        if not focused or not geometry or min(geometry[2:]) < 200:
+        safe_margin = round(min(geometry[2:]) * .035) if geometry else 0
+        if side_gutter != getattr(self, "side_gutter", None):
+            self.side_gutter = side_gutter
+            self.drawn = None
+        if (not focused or not geometry or min(geometry[2:]) < 200
+                or (side_gutter is not None and side_gutter-2*safe_margin < 312)):
             self.hide()
             self.focused = False
         else:

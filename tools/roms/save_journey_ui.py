@@ -39,6 +39,7 @@ class SaveShelf:
         self.window, self.canvas = feedback.card("EmuAtlas Save Journey")
         self.window.bind("<Escape>", lambda _e: self.collapse())
         self.window.bind("<Return>", lambda _e: self.choose())
+        self.window.bind("<F2>", lambda _e: self.save_now())
         self.window.bind("<Up>", lambda _e: self.move(-1))
         self.window.bind("<Down>", lambda _e: self.move(1))
         self.window.bind("<Key-f>", lambda _e: self.favorite())
@@ -74,7 +75,6 @@ class SaveShelf:
         self.notice = ""
         self.expanded = True
         self.expansion_mode = "keyboard" if keyboard else source
-        self.backend.request("pause", True)
         self.last_inside = time.monotonic()
         self.draw()
         if keyboard:
@@ -88,11 +88,10 @@ class SaveShelf:
             self.editor = None
         self.expanded = False
         self.release_gate = True
-        self.backend.request("pause", False)
-        self.window.withdraw()
-        self.draw()
         if self.on_return:
             self.on_return()
+        self.window.withdraw()
+        self.draw()
 
     def refresh(self):
         self.rows = self.backend.store.rows(limit=5, offset=self.offset)
@@ -214,7 +213,8 @@ class SaveShelf:
         bottom = h-round(66*s)
         self.text(self.canvas, 18*s, bottom,
                   f"↑↓ Escolher · {self.confirm_label} Retomar · {self.back_label} Voltar", 9, MUTED)
-        self.text(self.canvas, 18*s, bottom+18*s, f"{self.favorite_label} ♥ · Start Marcações", 9, MUTED)
+        self.text(self.canvas, 18*s, bottom+18*s, f"Y Gravar · {self.favorite_label} ♥ · Start Marcações", 9, MUTED)
+        self.hits.append(((12*s, bottom+13*s, 79*s, bottom+34*s), "save", None))
         self.text(self.canvas, w-45*s, bottom+18*s, "CSV", 9, GOLD)
         self.hits.append(((w-60*s, bottom+14*s, w-12*s, bottom+33*s), "export", None))
         message = (self.notice or self.backend.message)[:110]
@@ -236,7 +236,7 @@ class SaveShelf:
 
     def click(self, event):
         if not self.expanded:
-            self.expand(keyboard=True)
+            self.expand(source="mouse")
             return
         for bounds, action, index in reversed(self.hits):
             if not bounds[0] <= event.x <= bounds[2] or not bounds[1] <= event.y <= bounds[3]:
@@ -251,6 +251,8 @@ class SaveShelf:
                 self.edit()
             elif action == "close":
                 self.collapse()
+            elif action == "save":
+                self.save_now()
             elif action == "export":
                 self.backend.request("export")
             break
@@ -370,6 +372,17 @@ class SaveShelf:
         self.transition.deiconify()
         self.transition.attributes("-alpha", 1)
 
+    def save_now(self):
+        if not self.expanded or self.loading or self.editor:
+            return
+        self.notice = ""
+        try:
+            if self.backend.request("save") is False:
+                self.notice = self.backend.message
+        except ValueError as exc:
+            self.notice = str(exc)
+        self.draw()
+
     def animate(self, now):
         if not self.loading:
             return
@@ -422,13 +435,13 @@ class SaveShelf:
             return self.captures_input
         new = held-self.pad_down
         self.pad_down = set(held)
-        if not self.expanded and {"back", "y"} <= held:
-            self.expand(source="controller")
-            self.release_gate = True
-            return True
         if self.release_gate:
             if not held:
                 self.release_gate = False
+            return True
+        if not self.expanded and {"back", "y"} <= held and new & {"back", "y"}:
+            self.expand(source="controller")
+            self.release_gate = True
             return True
         if self.editor:
             if "b" in new:
@@ -461,6 +474,8 @@ class SaveShelf:
                 self.collapse()
             if "x" in new:
                 self.favorite()
+            if "y" in new:
+                self.save_now()
             if "start" in new:
                 self.edit()
         return self.captures_input

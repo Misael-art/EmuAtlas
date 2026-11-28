@@ -7,6 +7,7 @@ A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Ca
 | Ação | Mouse e teclado | Gamepad P1, nomes lógicos SDL |
 | --- | --- | --- |
 | Abrir as gravações | Passe o mouse sobre o cartão esquerdo ou Ctrl + Shift + J | Select + Y |
+| Gravar o estado atual | Clique em Gravar ou use F2 com o painel em foco | Solte Select + Y e pressione Y com o painel aberto |
 | Percorrer | Roda do mouse ou ↑/↓ | Direcional ou analógico esquerdo |
 | Retomar | Clique no cartão ou Enter | A |
 | Favoritar | Coração ou F | X |
@@ -16,9 +17,9 @@ A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Ca
 
 A legenda persistente durante o jogo mostra **P1 Select + Y** e **Ctrl + Shift + J**, inclusive antes da primeira gravação e em janelas sem margem lateral. O cartão compacto destaca um favorito, ou a gravação mais recente. A lista expandida mostra cinco cartões e oferece rolagem. Favoritos vêm primeiro, ordenados do mais recente ao mais antigo dentro do grupo. As demais gravações seguem a mesma ordem temporal. A numeração representa a sequência de versões observadas daquele jogo/core.
 
-As marcações incluem Chefe, Final, Hiperdesafio, Descoberta, Marco, Treino e Fase 1–9999. O editor aceita uma nota de até 500 caracteres. O jogo pausa ao abrir a lista. Fechar libera somente a pausa assumida pelo monitor. Uma pausa previamente aplicada pelo usuário continua sob seu controle ao fechar a lista. Escolher Retomar solicita explicitamente a continuação do jogo. Enquanto a lista captura a entrada, o roteador neutraliza as portas do jogo e exige soltura dos comandos ao retornar.
+As marcações incluem Chefe, Final, Hiperdesafio, Descoberta, Marco, Treino e Fase 1–9999. O editor aceita uma nota de até 500 caracteres. Abrir e fechar o histórico preserva o estado de execução do jogo. Escolher Retomar solicita explicitamente a continuação do jogo. Enquanto a lista captura a entrada, o roteador neutraliza as portas do jogo e exige soltura dos comandos ao retornar.
 
-A interface usa grafite, dourado discreto, contraste de texto e animação curta. O cartão ocupa a lateral esquerda, dimensionada pela janela e pela proporção da captura. Em janelas sem margem estimada, uma pequena entrada Saves abre a lista. A lista expandida pode cobrir parte do jogo durante a pausa. `emuatlas_reduce_motion = "true"` na configuração RetroArch reduz as animações.
+A interface usa grafite, dourado discreto, contraste de texto e animação curta. O cartão de saves ocupa a lateral esquerda, dimensionada pela janela e pela proporção da captura. Em janelas sem margem estimada, uma pequena entrada Saves abre a lista. A lista de saves expandida pode cobrir parte do jogo. O painel de controles do RetroArch usa apenas a margem direita estimada pelo modo de vídeo e fica oculto quando ela é insuficiente. `emuatlas_reduce_motion = "true"` na configuração RetroArch reduz as animações.
 
 ## Armazenamento portátil
 
@@ -51,6 +52,8 @@ python3 tools/roms/save_journey.py --system-id sms \
 ## Captura e fidelidade dos dados
 
 O monitor usa o stdin privado do processo filho. O perfil efêmero habilita comandos, thumbnails, slots progressivos, ausência de poda e flush de bateria a cada cinco segundos. `config_save_on_exit=false` mantém essas opções restritas à sessão. A configuração de screenshots e os atalhos nativos continuam disponíveis pela configuração vigente.
+
+Gravar envia `SAVE_STATE` ao processo monitorado. A interface só confirma a ação depois que o monitor encontra e valida os bytes nativos gravados. Se a confirmação não chegar no prazo, a interface informa isso e o monitor continua acompanhando a sessão.
 
 As pastas de saves/states são observadas a cada 750 ms, com estabilização e verificação integral do arquivo. O monitor reconhece os nomes exatos do conteúdo e os caminhos declarados pelo RetroArch dentro das raízes canônicas. Arquivos existentes são importados gradualmente. A troca de conteúdo pelo menu interno suspende a captura da entrada original.
 
