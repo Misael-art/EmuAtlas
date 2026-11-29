@@ -1146,16 +1146,21 @@ def run(root, system_id, command, env, attach=None, remaining=None, owned_childr
         journey = None
         context = combined.get('EMUATLAS_RETROARCH_JOURNEY')
         mame_context = combined.get('EMUATLAS_MAME_JOURNEY')
-        if context or mame_context and session.feedback:
+        native_context = combined.get('EMUATLAS_NATIVE_JOURNEY')
+        if context or (mame_context or native_context) and session.feedback:
             try:
                 if context:
                     from save_journey import RetroArchSession
                     journey = RetroArchSession(root, json.loads(context), session.directory,
                                                visual_handoff=session.feedback is not None)
-                else:
+                elif mame_context:
                     from mame_save_journey import MameJourney
                     journey = MameJourney(root, json.loads(mame_context), session.directory)
+                else:
+                    from native_save_journey import NativeSaveJourney
+                    journey = NativeSaveJourney(root, json.loads(native_context), session.directory)
                 command = journey.prepare(command)
+                combined.update(getattr(journey, "launch_environment", {}))
                 session.journey = journey
                 session.manifest['save_journey'] = str(journey.store.directory.relative_to(root))
             except (OSError, ValueError) as exc:

@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import threading
@@ -740,6 +741,87 @@ class MameJourneyTests(unittest.TestCase):
             self.assertEqual(launcher.launch_named_mame(profile, rom), 0)
         self.assertEqual(run.call_args.kwargs["journey"], {
             "runtime": "MAME", "system_id": "mame", "driver": "test", "rom": "roms/mame/test.zip"})
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Ponte nativa no launcher Linux")
+class NativeBridgeTests(unittest.TestCase):
+    def test_flycast_receipt_selects_native_bridge_and_preserves_portable_paths(self):
+        from tools.roms import native_save_journey
+        from tools.roms.tests.launcher_fixture import load_launcher
+
+        launcher = load_launcher("flycast_journey_launcher_fixture")
+        project = launcher.ROOT.parent.parent
+        module = project / "tools/roms/native_save_journey.py"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.touch()
+        item = project / "roms/dreamcast/Game.chd"
+        item.parent.mkdir(parents=True)
+        item.write_bytes(b"fixture")
+        runtime = project / "emulator/linux/flycast"
+        runtime.mkdir(parents=True)
+        binary = runtime / "flycast-save-bridge"
+        binary.write_bytes(b"fixture binary")
+        binary.chmod(0o700)
+        app_id = "org.flycast.Flycast"
+        profile = {"rom_root": str(project / "roms"), "bios_root": str(project / "bios"),
+                   "flatpak_apps": {app_id: {"command": "flycast", "portable_xdg_config_home": "config",
+                                             "portable_xdg_data_home": "data"}}}
+        system = {"rom_subdir": "dreamcast", "app_id": app_id, "userdata_subdir": "Flycast", "args": ["{item}"]}
+        with patch.dict("sys.modules", {"native_save_journey": native_save_journey}), \
+             patch.object(launcher.shutil, "which", return_value="/usr/bin/flatpak"), \
+             patch.object(launcher, "run_with_music_paused", return_value=0) as run:
+            self.assertEqual(launcher.launch_flatpak(profile, system, item), 0)
+            self.assertEqual(run.call_args.args[0][0], "/usr/bin/flatpak")
+            self.assertNotIn("journey", run.call_args.kwargs)
+            (runtime / "save-bridge.json").write_text(json.dumps({
+                "protocol": "Flycast-2.7-emuatlas-1", "sha256": m.digest(binary),
+            }))
+            self.assertEqual(launcher.launch_flatpak(profile, system, item), 0)
+        self.assertEqual(run.call_args.args[0], [str(binary), str(item)])
+        self.assertEqual(run.call_args.kwargs["journey"]["content"], "roms/dreamcast/Game.chd")
+        self.assertEqual(run.call_args.kwargs["env"]["XDG_DATA_HOME"], str(project / "emulator/data/Flycast/data"))
+
+    def test_launcher_requires_the_matching_binary_and_runtime_handshake(self):
+        from tools.roms.native_save_journey import NativeSaveJourney, installed_bridge
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime_directory = root / "emulator/linux/melonds"
+            runtime_directory.mkdir(parents=True)
+            executable = runtime_directory / "melonDS-save-bridge"
+            executable.write_bytes(b"fixture-binary")
+            executable.chmod(0o700)
+            app_id = "net.kuribo64.melonDS"
+            self.assertIsNone(installed_bridge(root, app_id))
+            receipt = runtime_directory / "save-bridge.json"
+            protocol = "melonDS-1.1-emuatlas-1"
+            receipt.write_text(json.dumps({"protocol": protocol, "sha256": "wrong"}))
+            with self.assertRaisesRegex(ValueError, "diverge"):
+                installed_bridge(root, app_id)
+            receipt.write_text(json.dumps({"protocol": protocol, "sha256": m.digest(executable)}))
+            runtime, candidate, version = installed_bridge(root, app_id)
+            self.assertEqual((candidate, version), (executable, protocol))
+            rom = root / "roms/nds/game.nds"
+            rom.parent.mkdir(parents=True)
+            rom.write_bytes(b"fixture-cart")
+            operation = root / "operation"
+            operation.mkdir()
+            session = NativeSaveJourney(root, {
+                "runtime": runtime, "rom": "roms/nds/game.nds", "content": "roms/nds/game.nds",
+                "executable": candidate.relative_to(root).as_posix(), "protocol": version, "system_id": "nds",
+            }, operation)
+            try:
+                command = [str(executable), str(rom)]
+                self.assertEqual(session.prepare(command), command)
+                self.assertEqual((session.directory / "media").read_text(), str(rom))
+                self.assertEqual(session.launch_environment["EMUATLAS_SAVE_BRIDGE_DIR"], str(session.directory))
+                self.assertEqual(session.side_gutter((0, 0, 1280, 800)), 0)
+                self.assertIsNone(session.game_viewport((0, 0, 1280, 800)))
+                (session.directory / "ready").write_text("other protocol")
+                self.assertFalse(session.request("pause", True))
+                self.assertTrue(session.actions.empty())
+            finally:
+                session.close()
 
 
 if __name__ == "__main__":

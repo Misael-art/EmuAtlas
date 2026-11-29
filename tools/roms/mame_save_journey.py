@@ -1,4 +1,4 @@
-"""SaveShelf backend for the MAME Lua state API."""
+"""SaveShelf backend for native emulators with a private session bridge."""
 from __future__ import annotations
 
 import fcntl
@@ -21,21 +21,20 @@ except ImportError:
     from save_journey import MIN_FREE, Store, atomic, digest, safe_path, signature
 
 
-class MameJourney:
+class FileSaveJourney:
     config = {}
 
-    def __init__(self, root, context, operation):
+    def __init__(self, root, context, operation, runtime, backend):
         self.root = Path(root)
+        self.runtime = runtime
         self.rom = safe_path(self.root, context["rom"])
-        self.driver = context["driver"]
-        if not self.rom.is_file() or not re.fullmatch(r"[a-z0-9_]{1,64}", self.driver):
-            raise ValueError("O histórico do MAME exige um jogo e um driver identificados.")
+        if not self.rom.is_file():
+            raise ValueError(f"O histórico de {runtime} exige um jogo identificado.")
         if any(ord(c) < 32 for c in str(operation) + str(self.rom)):
-            raise ValueError("O caminho do histórico do MAME contém caracteres de controle.")
-        self.media = str(self.rom) if context.get("mounted_image") else None
-        self.store = Store(root, context["system_id"], self.rom, self.driver, runtime="MAME")
+            raise ValueError("O caminho do histórico contém caracteres de controle.")
+        self.store = Store(root, context["system_id"], self.rom, backend, runtime=runtime)
         self.operation = Path(operation)
-        self.directory = self.operation / "mame-save-bridge"
+        self.directory = self.operation / (runtime.lower() + "-save-bridge")
         self.message = ""
         self.revision = 0
         self.last_load_outcome = None
@@ -52,18 +51,10 @@ class MameJourney:
             self.lease.close()
             raise
 
-    def prepare(self, command):
-        if len(command) < 2 or command[1] != self.driver or "-autoboot_script" in command:
-            raise ValueError("O comando do MAME diverge do contexto de saves.")
-        self.runtime_path = Path(command[0]).resolve(strict=True)
+    def bind_executable(self, executable):
+        self.runtime_path = Path(executable).resolve(strict=True)
         self.runtime_signature = signature(self.runtime_path)
         self.runtime_hash = None
-        script = self.directory / "bridge.lua"
-        bootstrap = (f"local directory = {json.dumps(str(self.directory), ensure_ascii=False)}\n"
-                     f"local driver = {json.dumps(self.driver)}\n"
-                     f"local media = {json.dumps(self.media, ensure_ascii=False) if self.media else 'nil'}\n")
-        atomic(script, (bootstrap + Path(__file__).with_name("mame-save-journey.lua").read_text()).encode())
-        return [*command, "-autoboot_script", str(script), "-autoboot_delay", "0"]
 
     def attach(self, child):
         self.child = child
@@ -74,7 +65,7 @@ class MameJourney:
         return None
 
     def game_viewport(self, geometry):
-        # Native MAME layouts can contain several screens or artwork.
+        # A native window can contain multiple viewports or artwork.
         return None
 
     def heartbeat(self):
@@ -85,7 +76,7 @@ class MameJourney:
 
     def request(self, action, value=None):
         if not self.thread or not self.thread.is_alive() or not (self.directory / "ready").is_file():
-            self.message = "O MAME ainda não confirmou a sessão de saves deste jogo."
+            self.message = f"{self.runtime} ainda não confirmou a sessão de saves deste jogo."
             return False
         previous = self.last_load_outcome
         if action == "load":
@@ -114,7 +105,7 @@ class MameJourney:
                 if number == sequence:
                     return status == "ok"
             self.stopping.wait(.012)
-        raise OSError("O MAME não confirmou a ação. A cópia preservada permanece disponível.")
+        raise OSError(f"{self.runtime} não confirmou a ação. A cópia preservada permanece disponível.")
 
     def capture(self):
         for name in ("capture", "preview", "preview.png"):
@@ -122,7 +113,7 @@ class MameJourney:
         if shutil.disk_usage(self.directory).free < MIN_FREE + 512*1024*1024:
             raise ValueError("Sem espaço para preservar o state com a reserva de 10 GiB.")
         if not self.exchange("save"):
-            raise ValueError("O driver do MAME recusou a gravação em pausa.")
+            raise ValueError(f"{self.runtime} recusou a gravação em pausa.")
         image = self.directory / "preview"
         png = self.directory / "preview.png"
         if image.is_file() and image.stat().st_size <= 4*4194304+8:
@@ -141,13 +132,13 @@ class MameJourney:
         with (self.directory / "ready").open("rb") as stream:
             version = stream.read(64).decode("ascii")
         if signature(self.runtime_path) != self.runtime_signature:
-            raise ValueError("O executável do MAME mudou durante a sessão.")
+            raise ValueError(f"O executável de {self.runtime} mudou durante a sessão.")
         if self.runtime_hash is None:
             runtime_hash = digest(self.runtime_path)
             if signature(self.runtime_path) != self.runtime_signature:
-                raise ValueError("O executável do MAME mudou durante a verificação.")
+                raise ValueError(f"O executável de {self.runtime} mudou durante a verificação.")
             self.runtime_hash = runtime_hash
-        return {"format": "mame_native_buffer", "runtime": "MAME", "runtime_version": version,
+        return {"format": f"{self.runtime.lower()}_native_buffer", "runtime": self.runtime, "runtime_version": version,
                 "runtime_sha256": self.runtime_hash, "content_signature": list(signature(self.rom)),
                 "byteorder": sys.byteorder, "session_id": self.operation.name}
 
@@ -155,7 +146,7 @@ class MameJourney:
         row = self.store.get(sequence)
         for key, value in self.identity().items():
             if key != "session_id" and row["metadata"].get(key) != value:
-                raise ValueError("O state foi criado com outra mídia ou versão do MAME.")
+                raise ValueError(f"O state foi criado com outra mídia ou versão de {self.runtime}.")
         payload = safe_path(self.store.directory, row["metadata"]["payload"])
         if digest(payload) != row["sha256"]:
             raise ValueError("O state histórico falhou na verificação de integridade.")
@@ -173,7 +164,7 @@ class MameJourney:
             self.message = "State recusado. O momento anterior foi recuperado."
             self.last_load_outcome = "recovered"
         else:
-            raise ValueError("O MAME recusou o state e a recuperação. O histórico preserva a cópia anterior.")
+            raise ValueError(f"{self.runtime} recusou o state e a recuperação. O histórico preserva a cópia anterior.")
 
     def work(self):
         while self.child.poll() is None and not self.stopping.is_set():
@@ -188,10 +179,10 @@ class MameJourney:
             try:
                 if action == "pause":
                     if not self.exchange("pause" if value else "release"):
-                        self.message = "O MAME não confirmou a mudança de pausa solicitada."
+                        self.message = f"{self.runtime} não confirmou a mudança de pausa solicitada."
                 elif action == "resume":
                     if not self.exchange("resume"):
-                        self.message = "O MAME não confirmou a continuação do jogo."
+                        self.message = f"{self.runtime} não confirmou a continuação do jogo."
                 elif action == "save":
                     sequence = self.capture()
                     self.message = f"Gravação #{sequence} preservada" if sequence else "State já preservado"
@@ -219,3 +210,23 @@ class MameJourney:
                 shutil.rmtree(self.directory)
         finally:
             self.lease.close()
+
+
+class MameJourney(FileSaveJourney):
+    def __init__(self, root, context, operation):
+        self.driver = context["driver"]
+        if not re.fullmatch(r"[a-z0-9_]{1,64}", self.driver):
+            raise ValueError("Driver MAME inválido para o histórico.")
+        super().__init__(root, context, operation, "MAME", self.driver)
+        self.media = str(self.rom) if context.get("mounted_image") else None
+
+    def prepare(self, command):
+        if len(command) < 2 or command[1] != self.driver or "-autoboot_script" in command:
+            raise ValueError("O comando do MAME diverge do contexto de saves.")
+        self.bind_executable(command[0])
+        script = self.directory / "bridge.lua"
+        bootstrap = (f"local directory = {json.dumps(str(self.directory), ensure_ascii=False)}\n"
+                     f"local driver = {json.dumps(self.driver)}\n"
+                     f"local media = {json.dumps(self.media, ensure_ascii=False) if self.media else 'nil'}\n")
+        atomic(script, (bootstrap + Path(__file__).with_name("mame-save-journey.lua").read_text()).encode())
+        return [*command, "-autoboot_script", str(script), "-autoboot_delay", "0"]

@@ -648,6 +648,20 @@ def launch_flatpak(profile: dict, system: dict, item: Path) -> int:
     app_id = system["app_id"]
     app = profile["flatpak_apps"].get(app_id)
     native = app.get('executable') if app else None
+    bridge = None
+    project = ROOT.parent.parent
+    if (not native and sys.platform.startswith("linux") and
+            app_id in {"org.flycast.Flycast", "net.kuribo64.melonDS"} and item.is_relative_to(project)):
+        bridge_module = project / "tools/roms/native_save_journey.py"
+        if bridge_module.is_file():
+            sys.path.insert(0, str(bridge_module.parent))
+            from native_save_journey import installed_bridge
+            try:
+                bridge = installed_bridge(project, app_id)
+            except (OSError, ValueError) as exc:
+                print(f"[SAVES] {exc} O launcher padrão será usado.", flush=True)
+            if bridge:
+                native = str(bridge[1])
     if native and os.name == 'nt':
         try:
             from portable_emulator import assert_native_ready
@@ -790,11 +804,22 @@ def launch_flatpak(profile: dict, system: dict, item: Path) -> int:
             launch_env = os.environ.copy()
             launch_env.update(dict(value.removeprefix('--env=').split('=', 1) for value in env_overrides))
             launch_env['APPIMAGELAUNCHER_DISABLE'] = '1'
+            if bridge and app_id == "net.kuribo64.melonDS":
+                launch_env.setdefault("QT_QPA_PLATFORM", "xcb")
             command = [str(native), *apply_display_mode([part.format_map(args_map) for part in system.get('args', ['{item}'])])]
             working_directory = ROOT
             if system.get('working_directory') and userdata:
                 working_directory = ensure_userdata_directory(system['working_directory'].format_map(args_map), userdata)
-            return run_with_music_paused(command, cwd=working_directory, env=launch_env, system_id=system['rom_subdir'])
+            if bridge:
+                runtime, executable, protocol = bridge
+                journey = {"runtime": runtime, "executable": executable.relative_to(project).as_posix(),
+                           "protocol": protocol, "system_id": system["rom_subdir"],
+                           "rom": item.relative_to(project).as_posix(),
+                           "content": launched_item.relative_to(project).as_posix()}
+                return run_with_music_paused(command, cwd=working_directory, env=launch_env,
+                                             system_id=system['rom_subdir'], journey=journey)
+            return run_with_music_paused(command, cwd=working_directory, env=launch_env,
+                                         system_id=system['rom_subdir'])
         return run_with_music_paused(command, cwd=ROOT, system_id=system["rom_subdir"])
 
 

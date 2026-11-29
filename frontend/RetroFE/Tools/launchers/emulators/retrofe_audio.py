@@ -44,7 +44,8 @@ def run_with_music_paused(command: Sequence[str], cwd: Path, env: Mapping[str, s
     set_background_music_paused(True)
     try:
         mame_journey = journey and journey.get("runtime") == "MAME"
-        if journey and not mame_journey and os.name == 'nt':
+        native_journey = journey and journey.get("runtime") in {"MelonDS", "Flycast"}
+        if journey and not (mame_journey or native_journey) and os.name == 'nt':
             sys.path.insert(0, str(Path(__file__).resolve().parents[5] / "tools/roms"))
             from save_journey import run_unrouted
             return run_unrouted(Path(__file__).resolve().parents[5], command,
@@ -60,6 +61,8 @@ def run_with_music_paused(command: Sequence[str], cwd: Path, env: Mapping[str, s
             command = [sys.executable, str(root / "Tools/launchers/retrofe/steam-input.py"),
                        "--root", str(root), "session-run", "--system-id", system_id, "--", *command]
             journey_variable = "EMUATLAS_MAME_JOURNEY" if mame_journey else "EMUATLAS_RETROARCH_JOURNEY"
+            if native_journey:
+                journey_variable = "EMUATLAS_NATIVE_JOURNEY"
             env = {**os.environ, journey_variable: json.dumps(journey)} if journey else None
         return subprocess.run(command, cwd=cwd, env=dict(env) if env is not None else None, check=False).returncode
     finally:

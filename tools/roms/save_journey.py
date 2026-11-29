@@ -168,7 +168,7 @@ class Store:
         self.system_id = system_id
         self.core = re.sub(r"\.(so|dll|dylib)$", "", Path(core).name, flags=re.IGNORECASE)
         self.game_id = hashlib.sha256(f"{system_id}\n{self.rom}\n{self.core}".encode()).hexdigest()[:24]
-        if runtime not in {"RetroArch", "MAME"}:
+        if runtime not in {"RetroArch", "MAME", "MelonDS", "Flycast"}:
             raise ValueError("Runtime de histórico desconhecido.")
         self.directory = safe_path(self.root, f"emulator/data/{runtime}/states/journey/{self.game_id}")
         self.directory.mkdir(parents=True, exist_ok=True)

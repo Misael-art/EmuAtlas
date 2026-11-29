@@ -720,8 +720,40 @@
       "target": "tools/roms/save_journey_ui.py"
     },
     {
+      "source": "tools/roms/mame_save_journey.py",
+      "target": "tools/roms/mame_save_journey.py"
+    },
+    {
+      "source": "tools/roms/mame-save-journey.lua",
+      "target": "tools/roms/mame-save-journey.lua"
+    },
+    {
+      "source": "tools/roms/native_save_journey.py",
+      "target": "tools/roms/native_save_journey.py"
+    },
+    {
+      "source": "tools/roms/native-save-bridges/bridge.hpp",
+      "target": "tools/roms/native-save-bridges/bridge.hpp"
+    },
+    {
+      "source": "tools/roms/native-save-bridges/melonds.inc",
+      "target": "tools/roms/native-save-bridges/melonds.inc"
+    },
+    {
+      "source": "tools/roms/native-save-bridges/flycast.inc",
+      "target": "tools/roms/native-save-bridges/flycast.inc"
+    },
+    {
+      "source": "tools/roms/native-save-bridges/prepare.py",
+      "target": "tools/roms/native-save-bridges/prepare.py"
+    },
+    {
       "source": "tools/roms/tests/test_save_journey.py",
       "target": "tools/roms/tests/test_save_journey.py"
+    },
+    {
+      "source": "tools/roms/tests/launcher_fixture.py",
+      "target": "tools/roms/tests/launcher_fixture.py"
     },
     {
       "source": "tools/roms/docs/save-journey.md",

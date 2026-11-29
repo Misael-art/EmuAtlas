@@ -1,6 +1,6 @@
-# Jornada de saves do RetroArch e do MAME
+# Jornada de saves
 
-A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Cada versão recebe sequência, data, horário, identidade do conteúdo, hash, tempo observado e uma imagem quando o core a disponibiliza. O monitor começa junto do processo do RetroArch e encerra com ele.
+A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Cada versão recebe sequência, data, horário, identidade do conteúdo, hash, tempo observado e uma imagem quando o emulador a disponibiliza. O monitor acompanha a duração do processo do emulador.
 
 ## Usar durante o jogo
 
@@ -103,11 +103,27 @@ Os buffers criados pelo histórico ficam em `emulator/data/MAME/states/journey/<
 
 ## Outras integrações
 
-- Dolphin e melonDS têm pausa e save states na própria interface. A integração depende de confirmar os resultados no processo em execução. [Dolphin State](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/Core/State.h), [melonDS EmuThread](https://github.com/melonDS-emu/melonDS/blob/master/src/frontend/qt_sdl/EmuThread.cpp)
+### melonDS e Flycast
+
+O launcher Linux pode selecionar builds com a ponte EmuAtlas do melonDS 1.1 e do Flycast 2.7. As fontes da ponte ficam em `tools/roms/native-save-bridges/`. `prepare.py` aplica a integração a um checkout isolado na revisão upstream fixada. A ponte troca comandos em um diretório privado da sessão e só confirma o histórico depois de identificar a mídia em execução. O launcher seleciona um build instalado quando o manifesto ao lado do binário confirma o protocolo e o SHA-256. O lançamento padrão continua disponível enquanto o manifesto estiver ausente.
+
+| Runtime | Binário em `emulator/linux/` | Protocolo no `save-bridge.json` |
+| --- | --- | --- |
+| melonDS | `melonds/melonDS-save-bridge` | `melonDS-1.1-emuatlas-1` |
+| Flycast | `flycast/flycast-save-bridge` | `Flycast-2.7-emuatlas-1` |
+
+O histórico usa `emulator/data/MelonDS/states/journey/` ou `emulator/data/Flycast/states/journey/`. A retomada usa o quadro mostrado pelo próprio emulador. O painel lateral de controles fica oculto durante essas sessões porque a área de jogo depende do layout nativo. O melonDS captura as duas telas no renderizador de software e preserva o caminho do save de cartucho. O Flycast só disponibiliza a ponte quando a sessão aceita save states, com a interface de pausa nativa fechada, GGPO desativado e modo hardcore inativo. [melonDS 1.1](https://github.com/melonDS-emu/melonDS/blob/1.1/src/frontend/qt_sdl/EmuThread.cpp), [Flycast 2.7](https://github.com/flyinghead/flycast/blob/v2.7/core/ui/mainui.cpp)
+
+O ensaio isolado do melonDS 1.1 no Steam Deck usou um cartucho sintético e confirmou estado estável em pausa, gravação SQLite com PNG 256×384, preservação do momento anterior ao carregamento e retomada. O build Linux usa Qt/XWayland no lançamento gerenciado. O teste com os botões físicos e a composição da janela continua pendente.
+
+O ensaio do Flycast 2.7 no Steam Deck usou um jogo de Dreamcast em CHD, OpenGL e o caminho de entrada do menu com P1 simulado. Select + Y confirmou a pausa em 101 ms, duas capturas em pausa produziram o mesmo state, Y gravou o histórico SQLite com PNG 640×480 e A restaurou o state preservado antes de retomar. O teste com os botões físicos e a validação com Vulkan continuam pendentes.
+
+### Integrações pendentes
+
+- Dolphin tem pausa e save states na própria interface. A integração depende de confirmar os resultados no processo em execução. [Dolphin State](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/Core/State.h)
 - PCSX2 aceita pedidos por slot via PINE, mas o retorno do protocolo confirma o envio à thread da VM, antes da conclusão do carregamento. A integração precisa da confirmação da VM. [PCSX2 PINE](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/PINE.cpp)
 - DuckStation expõe a restauração e a atualização de vídeo ao código interno. Falta comprovar um canal externo com confirmação na versão instalada. [DuckStation System](https://github.com/stenzek/duckstation/blob/master/src/core/system.h)
 - PPSSPP usa callbacks internos na conclusão de saves. O canal de controle para o launcher precisa expor essa confirmação. [PPSSPP SaveState](https://github.com/hrydgard/ppsspp/blob/master/Core/SaveState.cpp)
-- Flycast 2.7 oferece pausa e states em Lua. O callback recorrente da sobreposição roda no caminho de renderização do jogo, enquanto o menu de pausa roda no caminho da interface. A integração precisa de um callback que processe pedidos durante a pausa. [Flycast v2.7](https://github.com/flyinghead/flycast/blob/v2.7/core/ui/gui.cpp)
 
 ## Referências upstream do RetroArch
 
