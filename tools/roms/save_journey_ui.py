@@ -54,7 +54,6 @@ class SaveShelf:
         self.expanded = False
         self.geometry = None
         self.last_revision, self.last_refresh = -1, 0
-        self.last_inside = 0
         self.keys_down, self.pad_down = set(), set()
         self.release_gate = False
         self.editor = None
@@ -62,7 +61,8 @@ class SaveShelf:
         self.notice = ""
         self.repeat_at = 0
         self.confirm_label, self.back_label, self.favorite_label = "A", "B", "X"
-        self.reduce_motion = backend.config.get("emuatlas_reduce_motion", "false") == "true"
+        self.transition_viewport = None
+        self.transition_image = None
         self.scale, self.width, self.height = 1, 1, 1
         self.feedback.save_journey_hint = OPEN_HINT
         self.feedback.drawn = None
@@ -71,16 +71,17 @@ class SaveShelf:
     def captures_input(self):
         return self.expanded or self.loading is not None or self.release_gate or self.editor is not None
 
-    def expand(self, keyboard=False, source="hover"):
+    def expand(self, keyboard=False):
+        if self.backend.request("pause", True) is False:
+            self.notice = self.backend.message
+            return
         self.notice = ""
         self.expanded = True
-        self.expansion_mode = "keyboard" if keyboard else source
-        self.last_inside = time.monotonic()
         self.draw()
         if keyboard:
             self.window.focus_force()
 
-    def collapse(self):
+    def collapse(self, resume=False):
         if self.loading:
             return
         if self.editor:
@@ -90,8 +91,15 @@ class SaveShelf:
         self.release_gate = True
         if self.on_return:
             self.on_return()
+        if resume:
+            self.hide_transition()
         self.window.withdraw()
-        self.draw()
+        self.window.update_idletasks()
+        self.last_revision = -1
+        if resume:
+            self.backend.request("resume")
+        else:
+            self.backend.request("pause", False)
 
     def refresh(self):
         self.rows = self.backend.store.rows(limit=5, offset=self.offset)
@@ -224,9 +232,6 @@ class SaveShelf:
             self.canvas.itemconfigure(item, text=message+"…")
 
     def motion(self, event):
-        self.last_inside = time.monotonic()
-        if not self.expanded and not self.loading:
-            self.expand()
         for bounds, action, index in self.hits:
             if action == "load" and bounds[0] <= event.x <= bounds[2] and bounds[1] <= event.y <= bounds[3]:
                 if self.selected != index:
@@ -236,7 +241,7 @@ class SaveShelf:
 
     def click(self, event):
         if not self.expanded:
-            self.expand(source="mouse")
+            self.expand()
             return
         for bounds, action, index in reversed(self.hits):
             if not bounds[0] <= event.x <= bounds[2] or not bounds[1] <= event.y <= bounds[3]:
@@ -368,9 +373,8 @@ class SaveShelf:
         if self.backend.request("load", row["sequence"]) is False:
             self.notice = self.backend.message
             return
-        self.loading = {"row": row, "start": time.monotonic(), "revision": self.backend.revision}
-        self.transition.deiconify()
-        self.transition.attributes("-alpha", 1)
+        self.loading = self.backend.store.get(row["companion"]) if row["kind"] == "save" else row
+        self.show_transition(self.geometry)
 
     def save_now(self):
         if not self.expanded or self.loading or self.editor:
@@ -383,50 +387,49 @@ class SaveShelf:
             self.notice = str(exc)
         self.draw()
 
-    def animate(self, now):
-        if not self.loading:
+    def show_transition(self, geometry):
+        from PIL import Image, ImageTk
+        viewport = self.backend.game_viewport(geometry)
+        if viewport == self.transition_viewport:
             return
-        row, start = self.loading["row"], self.loading["start"]
-        x,y,w,h = self.geometry
-        elapsed = now - start
-        progress = 1 if self.reduce_motion else min(1, elapsed/.26)
-        eased = 1-(1-progress)**3
-        tw = round(self.width + (min(w*.78, h*1.25)-self.width)*eased)
-        th = round(self.row_height + (min(h*.78, tw*.8)-self.row_height)*eased)
-        tx = round(x + 12 + ((w-tw)/2-12)*eased)
-        ty = round(y + h*.22 + ((h-th)/2-h*.22)*eased)
-        self.transition.geometry(f"{tw}x{th}{tx:+d}{ty:+d}")
-        c = self.transition_canvas
-        c.delete("all")
-        self.rounded(c, (1,1,tw-1,th-1), fill=BG, outline=GOLD)
-        photo = self.photo(row, tw-20, th-76*self.scale)
-        if photo:
-            c.create_image(tw/2, (th-50*self.scale)/2, image=photo)
-        self.text(c, 18*self.scale, th-54*self.scale, f"Gravação #{row['sequence']:03d}", 17, TEXT, True)
-        self.text(c, 18*self.scale, th-29*self.scale, self.backend.message[:85], 10, GOLD)
-        if (elapsed > .5 and self.backend.load_pending is None and
-                self.backend.load_requested is None and self.backend.revision != self.loading["revision"]):
-            if self.backend.last_load_outcome != "loaded":
-                self.notice = self.backend.message
-                self.transition.withdraw()
-                self.loading = None
+        self.hide_transition()
+        if not viewport or not self.loading["preview"]:
+            return
+        x, y, width, height = viewport
+        try:
+            path = safe_path(self.backend.store.directory, self.loading["preview"])
+            with Image.open(path) as source:
+                mode = (Image.Resampling.NEAREST if self.backend.config.get("video_smooth") == "false"
+                        else Image.Resampling.BILINEAR)
+                frame = source.convert("RGB").resize((width, height), mode)
+                self.transition_image = ImageTk.PhotoImage(frame, master=self.feedback.master)
+        except (OSError, ValueError):
+            return
+        self.transition_viewport = viewport
+        self.transition.geometry(f"{width}x{height}{x:+d}{y:+d}")
+        self.transition_canvas.create_image(0, 0, anchor="nw", image=self.transition_image)
+        self.transition.attributes("-alpha", 1)
+        self.transition.deiconify()
+
+    def hide_transition(self):
+        self.transition.withdraw()
+        self.transition_canvas.delete("all")
+        self.transition_viewport = self.transition_image = None
+
+    def update_load(self, geometry):
+        outcome = self.backend.last_load_outcome
+        if outcome in (None, "pending"):
+            self.show_transition(geometry)
+            return
+        self.notice = self.backend.message
+        self.loading = None
+        if outcome == "loaded":
+            self.collapse(resume=True)
+        else:
+            self.hide_transition()
+            if geometry:
                 self.draw()
-                return
-            if "released" not in self.loading:
-                self.loading["released"] = now
-                self.loading["resume_status"] = self.backend.status_generation
-                self.backend.request("resume")
-            if (self.backend.status != "PLAYING" or
-                    self.backend.status_generation < self.loading["resume_status"] + 2):
-                return
-            if "fade_start" not in self.loading:
-                self.loading["fade_start"] = now
-            fade = 1 if self.reduce_motion else min(1, (now-self.loading["fade_start"])/.18)
-            self.transition.attributes("-alpha", 1-fade)
-            if fade == 1:
-                self.notice = self.backend.message
-                self.transition.withdraw()
-                self.loading = None
+            else:
                 self.collapse()
 
     def controller(self, held, now=None, player=0):
@@ -440,7 +443,7 @@ class SaveShelf:
                 self.release_gate = False
             return True
         if not self.expanded and {"back", "y"} <= held and new & {"back", "y"}:
-            self.expand(source="controller")
+            self.expand()
             self.release_gate = True
             return True
         if self.editor:
@@ -490,9 +493,10 @@ class SaveShelf:
             self.release_gate = False
 
     def update(self, focused, geometry, now):
+        if self.loading:
+            self.update_load(geometry if focused else None)
         if not focused or not geometry:
             self.window.withdraw()
-            self.transition.withdraw()
             if self.expanded and not self.loading:
                 self.collapse()
             return
@@ -510,18 +514,10 @@ class SaveShelf:
             if direction:
                 self.move(direction)
                 self.repeat_at = now+.14
-        if self.expanded and not self.editor and not self.loading:
-            px,py = self.window.winfo_pointerxy()
-            if self.window.winfo_rootx() <= px <= self.window.winfo_rootx()+self.width and self.window.winfo_rooty() <= py <= self.window.winfo_rooty()+self.height:
-                self.last_inside = now
-            elif self.expansion_mode == "hover" and now-self.last_inside > .8:
-                self.collapse()
         self.window.deiconify()
         self.window.attributes("-alpha", .97)
         self.feedback.shape_window(self.window, self.width, self.height, [(0,0,self.width,self.height)],
                                    scale=self.scale)
-        if self.loading:
-            self.animate(now)
         if self.notice or self.backend.message:
             message = self.notice or self.backend.message
             self.window.title("EmuAtlas Saves · " + message[:100])

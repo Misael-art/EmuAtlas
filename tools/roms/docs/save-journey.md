@@ -6,7 +6,7 @@ A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Ca
 
 | Ação | Mouse e teclado | Gamepad P1, nomes lógicos SDL |
 | --- | --- | --- |
-| Abrir as gravações | Passe o mouse sobre o cartão esquerdo ou Ctrl + Shift + J | Select + Y |
+| Abrir as gravações | Clique no cartão esquerdo ou use Ctrl + Shift + J | Select + Y |
 | Gravar o estado atual | Clique em Gravar ou use F2 com o painel em foco | Solte Select + Y e pressione Y com o painel aberto |
 | Percorrer | Roda do mouse ou ↑/↓ | Direcional ou analógico esquerdo |
 | Retomar | Clique no cartão ou Enter | A |
@@ -17,9 +17,9 @@ A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Ca
 
 A legenda persistente durante o jogo mostra **P1 Select + Y** e **Ctrl + Shift + J**, inclusive antes da primeira gravação e em janelas sem margem lateral. O cartão compacto destaca um favorito, ou a gravação mais recente. A lista expandida mostra cinco cartões e oferece rolagem. Favoritos vêm primeiro, ordenados do mais recente ao mais antigo dentro do grupo. As demais gravações seguem a mesma ordem temporal. A numeração representa a sequência de versões observadas daquele jogo/core.
 
-As marcações incluem Chefe, Final, Hiperdesafio, Descoberta, Marco, Treino e Fase 1–9999. O editor aceita uma nota de até 500 caracteres. Abrir e fechar o histórico preserva o estado de execução do jogo. Escolher Retomar solicita explicitamente a continuação do jogo. Enquanto a lista captura a entrada, o roteador neutraliza as portas do jogo e exige soltura dos comandos ao retornar.
+As marcações incluem Chefe, Final, Hiperdesafio, Descoberta, Marco, Treino e Fase 1–9999. O editor aceita uma nota de até 500 caracteres. Abrir o histórico solicita pausa imediatamente. Fechar sem carregar só libera a pausa iniciada pelo histórico. Enquanto a lista captura a entrada, o roteador neutraliza as portas do jogo e exige soltura dos comandos ao retornar.
 
-A interface usa grafite, dourado discreto, contraste de texto e animação curta. O cartão de saves ocupa a lateral esquerda, dimensionada pela janela e pela proporção da captura. Em janelas sem margem estimada, uma pequena entrada Saves abre a lista. A lista de saves expandida pode cobrir parte do jogo. O painel de controles do RetroArch usa apenas a margem direita estimada pelo modo de vídeo e fica oculto quando ela é insuficiente. `emuatlas_reduce_motion = "true"` na configuração RetroArch reduz as animações.
+O cartão de saves ocupa a lateral esquerda, dimensionada pela janela e pela proporção da captura. Em janelas sem margem estimada, uma pequena entrada Saves abre a lista. O painel de controles do RetroArch usa apenas a margem direita estimada pelo modo de vídeo e fica oculto quando ela é insuficiente. Durante a retomada, o thumbnail do state fica fixo na área renderizada com a geometria OpenGL do perfil gerenciado. Se a captura faltar ou a sessão usar uma geometria que não pode ser determinada, o carregamento usa a tela do emulador em pausa.
 
 ## Armazenamento portátil
 
@@ -80,9 +80,10 @@ RASTATE v1 é validado por estrutura, memória e terminador. Contêineres RZIP v
 2. Solicitar e preservar um novo state do momento corrente.
 3. Copiar a versão selecionada para um slot nativo temporário alto, depois da cópia de segurança.
 4. Registrar a intenção e publicar sem sobrescrita, com hash verificado e sincronização em disco.
-5. Solicitar LOAD_STATE_SLOT e aguardar callback nativo, ausência de erro e status posterior.
-6. Solicitar continuação atrás da imagem centralizada, aguardar PLAYING em dois ciclos posteriores e fazer a transição suave para os frames restaurados.
-7. Limpar apenas a cópia derivada de carregamento sob assinatura e hash correspondentes.
+5. Solicitar `LOAD_STATE_SLOT` em pausa e aguardar callback nativo, ausência de erro e status posterior.
+6. Solicitar `FRAMEADVANCE` para renderizar o primeiro quadro restaurado, ainda em pausa.
+7. Retirar a captura e a lista, depois solicitar a retomada do jogo.
+8. Limpar apenas a cópia derivada de carregamento sob assinatura e hash correspondentes.
 
 Uma recusa tenta recuperar o momento anterior e informa o resultado. Uma solicitação nativa já enviada continua aguardando confirmação, pois a API não fornece cancelamento seguro. Após interrupção, a próxima sessão reconcilia cópias de carregamento registradas. Arquivos divergentes são preservados. Versões históricas permanecem disponíveis.
 

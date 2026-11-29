@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -451,7 +452,7 @@ def config_values(path):
 class RetroArchSession:
     """A single worker observes this game's files and commands its owned child."""
 
-    def __init__(self, root, context, operation_directory):
+    def __init__(self, root, context, operation_directory, *, visual_handoff=False):
         self.root, self.context = Path(root), context
         for name in ("rom", "core", "config", "content"):
             safe_path(self.root, context[name])
@@ -459,6 +460,7 @@ class RetroArchSession:
         self.core = self.root / context["core"]
         self.content = self.root / context["content"]
         self.config = config_values(self.root / context["config"])
+        self.visual_handoff = visual_handoff
         if Path(self.config.get("libretro_directory", "")) != self.core.parent:
             raise ValueError("O diretório de cores da sessão precisa coincidir com o core lançado.")
         info = safe_path(self.root, f"emulator/data/RetroArch/info/{self.core.stem}.info")
@@ -501,11 +503,15 @@ class RetroArchSession:
         self.errors = []
         self.last_resume = None
         self.video_aspect = None
+        self.core_aspect = None
+        self.video_resolution = None
+        self.video_override = False
         self.manual_save = None
         self.revision = 0
         self.actions = queue.Queue(maxsize=32)
         self.lines = queue.Queue(maxsize=256)
         self.stopping = threading.Event()
+        self.wakeup = threading.Event()
         self.child = self.thread = self.reader = None
         self.pending = {}
         self.incomplete_attempts = {}
@@ -516,13 +522,18 @@ class RetroArchSession:
         self.reserved = {}
         self.load_pending = None
         self.load_requested = None
+        self.pause_deadline = 0
         self.latest_log = ""
         self.output_position = self.last_status_position = self.status_generation = 0
         self.last_load_outcome = None
         self.native_paths = {}
         self.paused_by_us = False
         self.pause_wanted = False
-        self.last_pause_command = 0
+        self.pause_command = None
+        self.pause_sent_at = 0
+        self.pause_sent_status = 0
+        self.pause_attempts = 0
+        self.resume_wanted = False
         self.last_scan = 0
         self.last_import = 0
         self.write_options()
@@ -532,6 +543,8 @@ class RetroArchSession:
                   "savestate_thumbnail_enable": "true", "savestate_auto_index": "true",
                   "savestate_max_keep": "0", "config_save_on_exit": "false",
                   "autosave_interval": "5"}
+        if self.visual_handoff:
+            values["notification_show_save_state"] = "false"
         atomic(self.options, "".join(f'{key} = "{value}"\n' for key, value in values.items()).encode())
 
     def prepare(self, command):
@@ -591,10 +604,16 @@ class RetroArchSession:
         if self.thread is not None and not self.thread.is_alive():
             self.message = "Monitor indisponível. As gravações nativas continuam disponíveis."
             return False
+        previous_outcome = self.last_load_outcome
+        if action == "load":
+            self.last_load_outcome = "pending"
         try:
             self.actions.put_nowait((action, value))
         except queue.Full:
+            if action == "load":
+                self.last_load_outcome = previous_outcome
             raise ValueError("Aguarde a ação de save em andamento.")
+        self.wakeup.set()
         return True
 
     def read_status(self):
@@ -619,7 +638,13 @@ class RetroArchSession:
         for match in re.finditer(r"\[Core\] Geometry: (\d+)x(\d+), Aspect: (\d+(?:\.\d+)?),", self.latest_log):
             width, height, aspect = match.groups()
             if int(height) and 0 < float(aspect) < 10:
+                self.core_aspect = float(aspect)
                 self.video_aspect = max(float(aspect), int(width)/int(height))
+        for match in re.finditer(r"\[GL\] Using resolution (\d+)x(\d+)\.", self.latest_log):
+            self.video_resolution = (int(match[1]), int(match[2]))
+        if (re.search(r"\[Overrides?\].*\.(?:cfg|CFG)[\"\r\n]", self.latest_log)
+                or "[Environ] SET_ROTATION" in self.latest_log):
+            self.video_override = True
         if self.latest_log.rfind("GET_STATUS CONTENTLESS") > max(
                 self.latest_log.rfind("GET_STATUS PLAYING"), self.latest_log.rfind("GET_STATUS PAUSED")):
             self.status, self.subject = "CONTENTLESS", ""
@@ -640,6 +665,63 @@ class RetroArchSession:
                        for key in ("custom_viewport_width", "custom_viewport_height"))):
             return 0
         return max(0, int((geometry[2] - geometry[3]*self.video_aspect)/2))
+
+    def game_viewport(self, geometry):
+        """Match the centred GL viewport in the managed desktop profile."""
+        if (not geometry or geometry[2:] != self.video_resolution or self.video_override
+                or min(geometry[2:]) <= 0 or min(geometry[:2]) < 0
+                or geometry[2]*geometry[3] > 16_777_216
+                or self.core_aspect is None or self.config.get("aspect_ratio_index") not in (None, "")
+                or any(self.config.get(key) not in (None, "", "0")
+                       for key in ("custom_viewport_width", "custom_viewport_height", "video_rotation"))
+                or self.config.get("video_scale_integer") == "true"
+                or any(self.config.get(key, "0.5") not in ("0.5", "0.500000")
+                       for key in ("video_viewport_bias_x", "video_viewport_bias_y"))):
+            return None
+        x, y, width, height = geometry
+        if self.config.get("video_force_aspect") == "false":
+            return geometry
+        if width/height > self.core_aspect:
+            game_width = math.floor(height*self.core_aspect + .5)
+            return x + math.floor((width-height*self.core_aspect)/2 + .5), y, game_width, height
+        game_height = math.floor(width/self.core_aspect + .5)
+        bottom = math.floor((height-width/self.core_aspect)/2 + .5)
+        return x, y + height - bottom - game_height, width, game_height
+
+    def sync_pause(self):
+        if self.status not in {"PLAYING", "PAUSED"}:
+            return
+        now = time.monotonic()
+        if self.pause_command:
+            if self.status == self.pause_command:
+                if self.status == "PLAYING":
+                    self.paused_by_us = self.resume_wanted = False
+                self.pause_attempts = 0
+            elif now-self.pause_sent_at < .12 or self.status_generation < self.pause_sent_status+3:
+                return
+            elif self.status == "PLAYING":
+                self.paused_by_us = False
+            self.pause_command = None
+        if self.pause_attempts >= 4:
+            return
+        if self.pause_wanted and self.status == "PLAYING":
+            self.paused_by_us = True
+            target = "PAUSED"
+        elif not self.pause_wanted and not self.load_pending and self.load_requested is None:
+            if self.status == "PAUSED" and (self.paused_by_us or self.resume_wanted):
+                target = "PLAYING"
+            else:
+                self.paused_by_us = self.resume_wanted = False
+                return
+        else:
+            return
+        # The stdin hotkey can miss an input cycle. Retry only after multiple
+        # native replies show that the toggle did not change the running state.
+        self.send("PAUSE_TOGGLE")
+        self.pause_command = target
+        self.pause_sent_at = now
+        self.pause_sent_status = self.status_generation
+        self.pause_attempts += 1
 
     def begin_save(self, now):
         if not self.supports_states:
@@ -839,6 +921,8 @@ class RetroArchSession:
             raise ValueError("Aguarde a retomada em andamento.")
         if self.subject != self.content.stem or self.status not in {"PLAYING", "PAUSED"}:
             raise ValueError("O RetroArch ainda não confirmou este jogo como conteúdo ativo.")
+        if self.status != "PAUSED":
+            raise ValueError("O RetroArch ainda não confirmou a pausa do jogo ativo.")
         if not self.supports_states:
             raise ValueError("Este core declara ausência de suporte a save states.")
         row = self.store.get(sequence)
@@ -891,8 +975,8 @@ class RetroArchSession:
         if not pending:
             return
         age = time.monotonic() - pending["started"]
-        if pending["phase"] == "confirm":
-            if self.status_generation >= pending["render_status"] + 2:
+        if pending["phase"] == "frame":
+            if self.status_generation >= pending["render_status"] + 2 and self.status == "PAUSED":
                 self.last_resume = pending["sequence"]
                 self.last_load_outcome = "loaded"
                 self.message = f"Gravação #{pending['sequence']} pronta para continuar"
@@ -900,6 +984,11 @@ class RetroArchSession:
                 self.revision += 1
                 self.store.clean_loading_cache()
                 self.reserved.clear()
+            elif age > 2:
+                self.last_load_outcome = "failed"
+                self.message = "O RetroArch carregou o state, mas não confirmou o primeiro quadro em pausa."
+                self.load_pending = None
+                self.revision += 1
             return
         if pending["phase"] == "backup":
             new = set(self.paths()) - pending["before"]
@@ -936,7 +1025,7 @@ class RetroArchSession:
                 self.last_load_outcome = "failed"
                 self.message = "A cópia do momento atual falhou. A retomada foi cancelada."
                 self.revision += 1
-        elif age > .6:
+        else:
             target = str(pending["target"])
             related = [line for line in self.latest_log.splitlines() if target in line]
             if any("[ERROR]" in line or "[ERRO]" in line for line in related):
@@ -966,9 +1055,10 @@ class RetroArchSession:
                     self.revision += 1
                     self.store.clean_loading_cache()
                     self.reserved.clear()
-                else:
-                    pending.update(phase="confirm", render_status=self.status_generation)
-                    self.message = "Confirmando a retomada…"
+                elif self.status == "PAUSED":
+                    self.send("FRAMEADVANCE")
+                    pending.update(phase="frame", render_status=self.status_generation, started=time.monotonic())
+                    self.message = "Preparando o primeiro quadro…"
             elif age > pending["timeout"]:
                 self.message = "Carregamento em andamento · aguardando o RetroArch"
 
@@ -977,38 +1067,36 @@ class RetroArchSession:
             self.baseline = {p: signature(p) for p in self.paths()}
             self.imports = sorted(self.paths().items(), key=lambda pair: pair[0].stat().st_mtime_ns)
             self.store.session(self.identifier, 0)
-            last_save = 0
-            while not self.stopping.wait(.25):
+            last_save = last_poll = 0
+            while not self.stopping.is_set():
+                fast_poll = ((self.pause_command and time.monotonic()-self.pause_sent_at < 1)
+                             or self.load_requested is not None
+                             or self.load_pending and self.load_pending["phase"] != "backup")
+                self.wakeup.wait(.03 if fast_poll else .25)
+                self.wakeup.clear()
                 now = time.monotonic()
-                if self.child.poll() is not None:
+                if self.stopping.is_set() or self.child.poll() is not None:
                     break
                 self.read_status()
                 if self.status == "PLAYING" and self.subject == self.content.stem:
                     self.seconds += min(now - self.last_time, 1)
                 self.last_time = now
-                self.send("GET_STATUS")
-                if now-self.last_scan >= .75:
-                    self.import_and_scan()
-                    self.last_scan = now
-                self.previews()
-                self.advance_load()
-                if self.battery_pending and now-self.battery_pending[0][1] > 8:
-                    self.battery_pending.clear()
-                    self.message = "Save interno preservado · core sem confirmação de state acompanhante"
                 try:
                     action, value = self.actions.get_nowait()
                     if action == "save":
                         self.begin_save(now)
                     elif action == "load":
                         self.load_requested = value
-                        self.last_load_outcome = "pending"
+                        self.pause_wanted = True
+                        self.pause_deadline = now + 2
+                        self.pause_attempts = 0
                     elif action == "pause":
                         self.pause_wanted = value
+                        self.pause_attempts = 0
                     elif action == "resume":
                         self.pause_wanted = False
-                        if self.status == "PAUSED":
-                            self.send("PAUSE_TOGGLE")
-                        self.paused_by_us = False
+                        self.resume_wanted = True
+                        self.pause_attempts = 0
                     elif action == "favorite":
                         self.store.annotate(value, favorite=not self.store.get(value)["favorite"])
                         self.revision += 1
@@ -1025,19 +1113,33 @@ class RetroArchSession:
                 except (ValueError, OSError) as exc:
                     self.message = str(exc)
                     self.revision += 1
-                if self.pause_wanted and self.status == "PLAYING" and now - self.last_pause_command > 1:
-                    self.send("PAUSE_TOGGLE")
-                    self.paused_by_us = True
-                    self.last_pause_command = now
-                if not self.pause_wanted and self.paused_by_us and self.status == "PAUSED":
-                    self.send("PAUSE_TOGGLE")
-                    self.paused_by_us = False
+                self.sync_pause()
+                if now-last_poll >= (.025 if fast_poll or self.pause_command else .24):
+                    self.send("GET_STATUS")
+                    last_poll = now
+                if not self.actions.empty():
+                    self.wakeup.set()
+                if now-self.last_scan >= .75:
+                    self.import_and_scan()
+                    self.last_scan = now
+                self.previews()
+                self.advance_load()
+                if self.battery_pending and now-self.battery_pending[0][1] > 8:
+                    self.battery_pending.clear()
+                    self.message = "Save interno preservado · core sem confirmação de state acompanhante"
                 if self.manual_save and now >= self.manual_save["deadline"]:
                     self.manual_save = None
                     self.message = "O RetroArch não confirmou a gravação. Confira o jogo e tente de novo."
                     self.revision += 1
+                if (self.load_requested is not None and now >= self.pause_deadline
+                        and (self.status != "PAUSED" or self.pause_command is not None)):
+                    self.load_requested = None
+                    self.last_load_outcome = "failed"
+                    self.message = "O RetroArch não confirmou a pausa. A retomada foi cancelada."
+                    self.revision += 1
                 if (self.load_requested is not None and not self.manual_save
-                        and not self.battery_pending and not self.preview_pending):
+                        and self.load_pending is None and self.pause_command is None
+                        and self.status == "PAUSED" and not self.battery_pending and not self.preview_pending):
                     sequence = self.load_requested
                     self.load_requested = None
                     try:
@@ -1056,7 +1158,8 @@ class RetroArchSession:
             self.revision += 1
             atomic(self.operation / "save-journey-error.json", json.dumps({"error": str(exc)}).encode())
         finally:
-            if self.paused_by_us and self.status == "PAUSED" and self.child and self.child.poll() is None:
+            if (self.paused_by_us and self.status == "PAUSED" and self.pause_command != "PLAYING"
+                    and self.child and self.child.poll() is None):
                 try:
                     self.send("PAUSE_TOGGLE")
                 except (OSError, ValueError):
@@ -1066,6 +1169,7 @@ class RetroArchSession:
     def close(self):
         try:
             self.stopping.set()
+            self.wakeup.set()
             if self.thread:
                 while self.thread.is_alive():
                     self.thread.join(timeout=.5)

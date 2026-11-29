@@ -1148,7 +1148,8 @@ def run(root, system_id, command, env, attach=None, remaining=None, owned_childr
         if context:
             try:
                 from save_journey import RetroArchSession
-                journey = RetroArchSession(root, json.loads(context), session.directory)
+                journey = RetroArchSession(root, json.loads(context), session.directory,
+                                           visual_handoff=session.feedback is not None)
                 command = journey.prepare(command)
                 session.journey = journey
                 session.manifest['save_journey'] = str(journey.store.directory.relative_to(root))

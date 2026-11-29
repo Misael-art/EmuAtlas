@@ -199,6 +199,9 @@ class JourneyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conteúdo ativo"):
             session.begin_load(1)
         session.status, session.subject = "PLAYING", self.rom.stem
+        with self.assertRaisesRegex(ValueError, "pausa"):
+            session.begin_load(1)
+        session.status = "PAUSED"
         session.core_hash = "changed"
         with self.assertRaisesRegex(ValueError, "core mudou"):
             session.begin_load(1)
@@ -218,7 +221,7 @@ class JourneyTests(unittest.TestCase):
         occupied = Path(str(self.source)+"1")
         occupied.write_bytes(b"private-slot")
         session = self.session()
-        session.status, session.subject = "PLAYING", self.rom.stem
+        session.status, session.subject = "PAUSED", self.rom.stem
         sent = []
         session.send = sent.append
         session.begin_load(1)
@@ -300,7 +303,7 @@ class JourneyTests(unittest.TestCase):
         self.store.capture(self.source, "state", {**self.meta, "content_sha256": m.digest(self.rom)})
         self.rom.write_bytes(b"replacement")
         session = self.session()
-        session.status, session.subject = "PLAYING", self.rom.stem
+        session.status, session.subject = "PAUSED", self.rom.stem
         with self.assertRaisesRegex(ValueError, "conteúdo do jogo mudou"):
             session.begin_load(1)
         self.assertEqual(self.store.get(1)["sha256"], m.digest(self.source))
@@ -402,15 +405,24 @@ class JourneyTests(unittest.TestCase):
                 session.close()
         self.assertTrue(session.lease.closed)
 
-    def test_confirmation_waits_for_subsequent_native_status_before_handoff(self):
+    def test_confirmation_renders_one_frame_while_paused_before_handoff(self):
         session = self.session()
         session.status_generation = 10
-        session.load_pending = {"phase": "confirm", "render_status": 10, "sequence": 1,
-                                "started": m.time.monotonic()}
-        session.advance_load()
-        self.assertIsNotNone(session.load_pending)
-        session.status_generation = 12
-        session.advance_load()
+        session.status = "PAUSED"
+        session.load_pending = {"phase": "load", "sequence": 1, "slot": 123, "target": self.source,
+                                "started": m.time.monotonic(), "timeout": 20}
+        session.latest_log = (f'LOAD_STATE_SLOT 123[INFO] [State] Loading "{self.source}"\n'
+                              "GET_STATUS PAUSED system,game,crc32=11\n")
+        with patch.object(session, "send") as send:
+            session.advance_load()
+            self.assertEqual(session.load_pending["phase"], "frame")
+            send.assert_called_once_with("FRAMEADVANCE")
+            session.status_generation = 11
+            session.advance_load()
+            self.assertIsNotNone(session.load_pending)
+            session.status_generation = 12
+            session.advance_load()
+            send.assert_called_once_with("FRAMEADVANCE")
         self.assertIsNone(session.load_pending)
         self.assertEqual(session.last_load_outcome, "loaded")
         session.close()
@@ -502,7 +514,7 @@ class JourneyTests(unittest.TestCase):
         backend.store.rows.assert_not_called()
         shelf.close()
 
-    def test_opening_shelf_does_not_pause_and_y_requests_save_after_release(self):
+    def test_opening_shelf_requests_pause_and_y_requests_save_after_release(self):
         from unittest.mock import Mock
         shelf = ui.SaveShelf.__new__(ui.SaveShelf)
         shelf.expanded = shelf.release_gate = False
@@ -511,10 +523,51 @@ class JourneyTests(unittest.TestCase):
         shelf.backend = Mock()
         shelf.draw = Mock()
         shelf.controller({"back", "y"})
-        shelf.backend.request.assert_not_called()
+        shelf.backend.request.assert_called_once_with("pause", True)
+        shelf.backend.request.reset_mock()
         shelf.controller(set())
         shelf.controller({"y"})
         shelf.backend.request.assert_called_once_with("save")
+
+    def test_cancel_waits_for_pause_ack_and_preserves_an_existing_pause(self):
+        session = self.session()
+        session.status = "PAUSED"
+        with patch.object(session, "send") as send:
+            session.pause_wanted = True
+            session.sync_pause()
+            session.pause_wanted = False
+            session.sync_pause()
+            send.assert_not_called()
+
+            session.status = "PLAYING"
+            session.pause_wanted = True
+            session.sync_pause()
+            session.pause_wanted = False
+            session.sync_pause()
+            send.assert_called_once_with("PAUSE_TOGGLE")
+            session.status = "PAUSED"
+            session.sync_pause()
+            self.assertEqual(send.call_count, 2)
+            session.sync_pause()
+            self.assertEqual(send.call_count, 2)
+        session.close()
+
+    def test_pause_retries_after_new_native_replies_only(self):
+        session = self.session()
+        session.pause_wanted = True
+        session.status = "PLAYING"
+        with patch.object(session, "send") as send:
+            session.sync_pause()
+            session.pause_sent_at -= .2
+            session.sync_pause()
+            send.assert_called_once_with("PAUSE_TOGGLE")
+            session.status_generation += 3
+            session.sync_pause()
+            self.assertEqual(send.call_count, 2)
+            session.status = "PAUSED"
+            session.sync_pause()
+            self.assertEqual(send.call_count, 2)
+        session.close()
 
     def test_manual_save_waits_for_a_valid_new_state(self):
         from unittest.mock import Mock
@@ -541,6 +594,17 @@ class JourneyTests(unittest.TestCase):
         session.config["video_force_aspect"] = "false"
         self.assertEqual(session.side_gutter((0, 0, 2560, 1080)), 0)
 
+    def test_game_viewport_matches_the_raster_and_declines_custom_modes(self):
+        session = self.session()
+        session.lines.put("[INFO] [Core] Geometry: 256x192, Aspect: 1.524, FPS: 59.92,\n"
+                          "[INFO] [GL] Using resolution 2560x1080.\n")
+        session.read_status()
+        self.assertEqual(session.game_viewport((0, 0, 2560, 1080)), (457, 0, 1646, 1080))
+        self.assertIsNone(session.game_viewport((0, 0, 1280, 800)))
+        session.config["aspect_ratio_index"] = "0"
+        self.assertIsNone(session.game_viewport((0, 0, 2560, 1080)))
+        session.close()
+
     def test_closing_shelf_clears_its_persistent_shortcut_legend(self):
         from unittest.mock import Mock
         feedback = Mock()
@@ -551,44 +615,57 @@ class JourneyTests(unittest.TestCase):
         self.assertEqual(feedback.save_journey_hint, "")
         self.assertIsNone(feedback.drawn)
 
-    def test_visual_handoff_waits_for_playing_cycles_before_fading(self):
-        from unittest.mock import Mock
+    def test_visual_handoff_removes_preview_before_resuming(self):
+        from unittest.mock import Mock, call
         shelf = ui.SaveShelf.__new__(ui.SaveShelf)
         shelf.geometry = (0, 0, 1280, 800)
-        shelf.width, shelf.row_height, shelf.scale = 320, 114, 1
-        shelf.reduce_motion = False
-        shelf.loading = {"row": {"sequence": 1}, "start": 0, "revision": 0}
-        shelf.transition, shelf.transition_canvas = Mock(), Mock()
-        shelf.rounded, shelf.text, shelf.collapse = Mock(), Mock(), Mock()
-        shelf.photo = Mock(return_value=None)
-        shelf.backend = Mock(load_pending=None, load_requested=None, revision=1,
-                             last_load_outcome="loaded", status="PAUSED", status_generation=10,
-                             message="Pronto")
-        shelf.animate(1)
-        shelf.backend.request.assert_called_once_with("resume")
-        shelf.backend.status, shelf.backend.status_generation = "PLAYING", 11
-        shelf.animate(1.3)
-        shelf.collapse.assert_not_called()
-        shelf.backend.status_generation = 12
-        shelf.animate(1.5)
-        shelf.collapse.assert_not_called()
-        shelf.animate(2)
-        shelf.collapse.assert_called_once()
+        shelf.loading = {"sequence": 1}
+        shelf.on_return = shelf.editor = None
+        actions = Mock()
+        shelf.hide_transition, shelf.window = actions.hide_transition, actions.window
+        shelf.show_transition = Mock()
+        shelf.backend = Mock(last_load_outcome="pending", message="Pronto")
+        shelf.backend.request = actions.request
+        shelf.update_load(shelf.geometry)
+        self.assertEqual(actions.mock_calls, [])
+        shelf.backend.last_load_outcome = "loaded"
+        shelf.update_load(shelf.geometry)
+        self.assertEqual(actions.mock_calls, [call.hide_transition(), call.window.withdraw(),
+                                             call.window.update_idletasks(), call.request("resume")])
         self.assertIsNone(shelf.loading)
+
+    def test_cover_paints_the_game_rectangle_without_margins(self):
+        from PIL import Image
+        from unittest.mock import Mock
+
+        source = self.root / "screen.png"
+        Image.new("RGB", (256, 192), "green").save(source)
+        shelf = ui.SaveShelf.__new__(ui.SaveShelf)
+        shelf.loading = {"preview": source.name}
+        shelf.transition_viewport = None
+        shelf.transition, shelf.transition_canvas, shelf.feedback = Mock(), Mock(), Mock()
+        shelf.backend = Mock(config={"video_smooth": "false"})
+        shelf.backend.store.directory = self.root
+        shelf.backend.game_viewport.return_value = (457, 0, 1646, 1080)
+        with patch("PIL.ImageTk.PhotoImage", side_effect=lambda frame, **_: frame.copy()):
+            shelf.show_transition((0, 0, 2560, 1080))
+        shelf.transition.geometry.assert_called_once_with("1646x1080+457+0")
+        shelf.transition_canvas.create_image.assert_called_once_with(
+            0, 0, anchor="nw", image=shelf.transition_image)
+        self.assertEqual(shelf.transition_image.size, (1646, 1080))
+        self.assertEqual(shelf.transition_image.getpixel((1645, 1079)), (0, 128, 0))
+        shelf.backend.game_viewport.return_value = None
+        shelf.show_transition((0, 0, 1280, 800))
+        self.assertIsNone(shelf.transition_image)
 
     def test_failed_load_keeps_shelf_open_with_explanation(self):
         from unittest.mock import Mock
         shelf = ui.SaveShelf.__new__(ui.SaveShelf)
         shelf.geometry = (0, 0, 1280, 800)
-        shelf.width, shelf.row_height, shelf.scale = 320, 114, 1
-        shelf.reduce_motion = True
-        shelf.loading = {"row": {"sequence": 1}, "start": 0, "revision": 0}
-        shelf.transition, shelf.transition_canvas = Mock(), Mock()
-        shelf.rounded, shelf.text, shelf.draw, shelf.collapse = Mock(), Mock(), Mock(), Mock()
-        shelf.photo = Mock(return_value=None)
-        shelf.backend = Mock(load_pending=None, load_requested=None, revision=1,
-                             last_load_outcome="failed", message="Core mudou")
-        shelf.animate(1)
+        shelf.loading = {"sequence": 1}
+        shelf.hide_transition, shelf.draw, shelf.collapse = Mock(), Mock(), Mock()
+        shelf.backend = Mock(last_load_outcome="failed", message="Core mudou")
+        shelf.update_load(shelf.geometry)
         self.assertIsNone(shelf.loading)
         self.assertEqual(shelf.notice, "Core mudou")
         shelf.collapse.assert_not_called()
