@@ -1,4 +1,4 @@
-# Jornada de saves do RetroArch
+# Jornada de saves do RetroArch e do MAME
 
 A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Cada versão recebe sequência, data, horário, identidade do conteúdo, hash, tempo observado e uma imagem quando o core a disponibiliza. O monitor começa junto do processo do RetroArch e encerra com ele.
 
@@ -95,7 +95,21 @@ A integração visual usa o roteador Linux/KDE existente. O caminho sem esse rot
 
 O ensaio automatizado local usa RetroArch 1.22.2 instalado, core libretro próprio, conteúdo sintético, vídeo nulo e UI em Xvfb. O teste verifica bytes serializados, SRAM, thumbnail, retomada do contador original e primeiro frame posterior. As capturas do ensaio mostram a interface com conteúdo sintético. As matrizes locais de telas cobrem 16:10, 16:9, 4:3, 5:4, ultrawide e retrato.
 
-## Referências upstream
+## MAME no launcher Linux/KDE
+
+Em jogos cujo driver declara suporte a states, **Select + Y** abre o histórico em pausa. **Y** grava a partir do jogo pausado, **A** restaura a versão selecionada e **B** fecha o histórico. O painel usa thumbnails do vídeo emulado. A retomada preserva o estado atual, valida a mídia e a versão, carrega o buffer nativo e deixa o MAME apresentar o primeiro quadro restaurado antes de devolver a entrada. A retomada usa a tela nativa em pausa enquanto a geometria dos layouts MAME carece de identificação.
+
+Os buffers criados pelo histórico ficam em `emulator/data/MAME/states/journey/<game_id>/`. Slots `.sta` e gravações internas permanecem no fluxo nativo. A ponte Lua usa um diretório privado por sessão com ações fixas. O ensaio com o MAME 0.289 confirmou gravação, miniatura e retomada no Pong e em um cartucho sintético de NES com o vídeo nulo. O aceite com janela, controle físico e outros drivers continua pendente. [API Lua do MAME](https://docs.mamedev.org/luascript/ref-core.html)
+
+## Outras integrações
+
+- Dolphin e melonDS têm pausa e save states na própria interface. A integração depende de confirmar os resultados no processo em execução. [Dolphin State](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/Core/State.h), [melonDS EmuThread](https://github.com/melonDS-emu/melonDS/blob/master/src/frontend/qt_sdl/EmuThread.cpp)
+- PCSX2 aceita pedidos por slot via PINE, mas o retorno do protocolo confirma o envio à thread da VM, antes da conclusão do carregamento. A integração precisa da confirmação da VM. [PCSX2 PINE](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/PINE.cpp)
+- DuckStation expõe a restauração e a atualização de vídeo ao código interno. Falta comprovar um canal externo com confirmação na versão instalada. [DuckStation System](https://github.com/stenzek/duckstation/blob/master/src/core/system.h)
+- PPSSPP usa callbacks internos na conclusão de saves. O canal de controle para o launcher precisa expor essa confirmação. [PPSSPP SaveState](https://github.com/hrydgard/ppsspp/blob/master/Core/SaveState.cpp)
+- Flycast 2.7 oferece pausa e states em Lua. O callback recorrente da sobreposição roda no caminho de renderização do jogo, enquanto o menu de pausa roda no caminho da interface. A integração precisa de um callback que processe pedidos durante a pausa. [Flycast v2.7](https://github.com/flyinghead/flycast/blob/v2.7/core/ui/gui.cpp)
+
+## Referências upstream do RetroArch
 
 - RetroArch command interface e comandos de sessão. [Documentação oficial](https://docs.libretro.com/development/retroarch/network-control-interface/)
 - Implementação de comandos na versão ensaiada. [command.c](https://github.com/libretro/RetroArch/blob/69a4f0ea1e/command.c)

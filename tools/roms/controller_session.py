@@ -1145,19 +1145,27 @@ def run(root, system_id, command, env, attach=None, remaining=None, owned_childr
             'controller-prepare', '--system-id', system_id, '--require-gamepad'], env=combined, check=True)
         journey = None
         context = combined.get('EMUATLAS_RETROARCH_JOURNEY')
-        if context:
+        mame_context = combined.get('EMUATLAS_MAME_JOURNEY')
+        if context or mame_context and session.feedback:
             try:
-                from save_journey import RetroArchSession
-                journey = RetroArchSession(root, json.loads(context), session.directory,
-                                           visual_handoff=session.feedback is not None)
+                if context:
+                    from save_journey import RetroArchSession
+                    journey = RetroArchSession(root, json.loads(context), session.directory,
+                                               visual_handoff=session.feedback is not None)
+                else:
+                    from mame_save_journey import MameJourney
+                    journey = MameJourney(root, json.loads(mame_context), session.directory)
                 command = journey.prepare(command)
                 session.journey = journey
                 session.manifest['save_journey'] = str(journey.store.directory.relative_to(root))
             except (OSError, ValueError) as exc:
                 session.manifest['save_journey_error'] = str(exc)
                 print('[SAVES] Histórico indisponível: ' + str(exc), flush=True)
+                if journey:
+                    journey.close()
                 journey = None
-        io = {'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT, 'bufsize': 0} if journey else {}
+        io = {'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT,
+              'bufsize': 0} if journey and context else {}
         child = subprocess.Popen(command, env=combined, **io)
         if journey:
             journey.attach(child)

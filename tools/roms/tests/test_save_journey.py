@@ -672,5 +672,75 @@ class JourneyTests(unittest.TestCase):
         shelf.backend.request.assert_not_called()
 
 
+@unittest.skipUnless(os.name == "posix", "Backend MAME usa lock da sessão Linux")
+class MameJourneyTests(unittest.TestCase):
+    def setUp(self):
+        from tools.roms.mame_save_journey import MameJourney
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.rom = self.root / "roms/mame/pong.zip"
+        self.rom.parent.mkdir(parents=True)
+        self.rom.write_bytes(b"game")
+        self.operation = self.root / "operation"
+        self.operation.mkdir()
+        context = {"rom": "roms/mame/pong.zip", "system_id": "mame", "driver": "pong"}
+        self.session = MameJourney(self.root, context, self.operation)
+        self.addCleanup(self.session.close)
+        self.executable = self.root / "mame"
+        self.executable.write_bytes(b"versioned executable")
+        self.session.prepare([str(self.executable), "pong"])
+        (self.session.directory / "ready").write_bytes(b"0.289")
+
+    def test_restore_preserves_current_state_before_staging_selected_version(self):
+        state = self.session.directory / "capture"
+        state.write_bytes(b"selected")
+        entry = self.session.store.capture(state, "state", self.session.identity())
+        self.assertEqual(self.session.store.directory.parent.parent.parent.name, "MAME")
+
+        def exchange(action):
+            if action == "save":
+                state.write_bytes(b"current")
+                return True
+            self.assertEqual(action, "load")
+            self.assertEqual((state.parent / "backup").read_bytes(), b"current")
+            self.assertEqual((state.parent / "selected").read_bytes(), b"selected")
+            self.assertEqual(self.session.store.count(), 2)
+            return True
+
+        with patch.object(self.session, "exchange", side_effect=exchange):
+            self.session.restore(entry)
+        self.assertEqual(self.session.last_load_outcome, "loaded")
+
+    def test_changed_content_blocks_restore_before_native_commands(self):
+        state = self.session.directory / "capture"
+        state.write_bytes(b"selected")
+        entry = self.session.store.capture(state, "state", self.session.identity())
+        self.rom.write_bytes(b"different cartridge")
+        with patch.object(self.session, "exchange") as exchange:
+            with self.assertRaisesRegex(ValueError, "outra mídia"):
+                self.session.restore(entry)
+        exchange.assert_not_called()
+
+    def test_named_mame_launcher_passes_native_journey_context(self):
+        from tools.roms.tests.launcher_fixture import load_launcher
+
+        launcher = load_launcher("mame_journey_launcher_fixture")
+        project = launcher.ROOT.parent.parent
+        rom = project / "roms/mame/test.zip"
+        rom.parent.mkdir(parents=True, exist_ok=True)
+        rom.write_bytes(b"fixture")
+        exe = project / "mame"
+        exe.write_bytes(b"fixture")
+        exe.chmod(0o700)
+        profile = {"mame_executable": str(exe), "mame_user_data": "../../emulator/data/MAME",
+                   "rom_root": str(project / "roms"), "bios_root": str(project / "bios")}
+        with patch.object(launcher, "run_with_music_paused", return_value=0) as run:
+            self.assertEqual(launcher.launch_named_mame(profile, rom), 0)
+        self.assertEqual(run.call_args.kwargs["journey"], {
+            "runtime": "MAME", "system_id": "mame", "driver": "test", "rom": "roms/mame/test.zip"})
+
+
 if __name__ == "__main__":
     unittest.main()

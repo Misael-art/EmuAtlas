@@ -111,7 +111,11 @@ def main() -> int:
             parser.error("--seconds-to-run must be positive")
         command.extend(["-seconds_to_run", str(args.seconds_to_run), "-video", "none", "-sound", "none"])
     print("Launching:", " ".join(command), flush=True)
-    return run_with_music_paused(command, cwd=ROOT, system_id=system["rom_subdir"])
+    journey = None
+    if args.seconds_to_run is None and item.is_relative_to(ROOT.parent.parent):
+        journey = {"runtime": "MAME", "system_id": system["rom_subdir"], "driver": system["driver"],
+                   "rom": item.relative_to(ROOT.parent.parent).as_posix(), "mounted_image": True}
+    return run_with_music_paused(command, cwd=ROOT, system_id=system["rom_subdir"], journey=journey)
 
 
 if __name__ == "__main__":

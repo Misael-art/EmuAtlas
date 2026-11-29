@@ -820,7 +820,11 @@ def launch_named_mame(profile: dict, item: Path) -> int:
     command = [str(mame), item.stem, "-rompath", rompath]
     for option, name in (("-cfg_directory", "cfg"), ("-nvram_directory", "nvram"), ("-input_directory", "input"), ("-state_directory", "state"), ("-snapshot_directory", "snap"), ("-diff_directory", "diff")):
         command.extend([option, str(config_dirs[name])])
-    return run_with_music_paused(command, cwd=ROOT, system_id="mame")
+    journey = None
+    if item.is_relative_to(ROOT.parent.parent):
+        journey = {"runtime": "MAME", "system_id": "mame", "driver": item.stem,
+                   "rom": item.relative_to(ROOT.parent.parent).as_posix()}
+    return run_with_music_paused(command, cwd=ROOT, system_id="mame", journey=journey)
 
 
 def launch_command(profile: dict, system: dict, item: Path) -> int:
