@@ -79,6 +79,24 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(hud.draw.call_count, 2)
         self.assertEqual(hud.toast_started, 0)
 
+    def test_overlay_uses_right_gutter_and_hides_when_it_cannot_fit(self):
+        hud = self.hud()
+        geometry = (0, 0, 2560, 1080)
+        hud.update(True, geometry, 0, side_gutter=457)
+        self.assertEqual(hud.side_gutter, 457)
+        hud.draw.assert_called_once_with(geometry)
+        hud.update(True, geometry, 1, side_gutter=210)
+        hud.toast.withdraw.assert_called_once()
+        hud.hint.withdraw.assert_called_once()
+
+    def test_startup_selects_dock_before_first_routed_frame(self):
+        session = c.Session.__new__(c.Session)
+        session.focus = Mock()
+        session.focus.current = (500, "retrofe", False, "DP-1")
+        session.scan = Mock()
+        session.prepare_assignment()
+        session.scan.assert_called_once_with(True)
+
     def test_legend_matches_actual_held_chord(self):
         self.assertIn('VIEW + R1', feedback.exit_hint(True, deck=True)[0])
         self.assertIn('SELECT / BACK + START', feedback.exit_hint(True)[0])

@@ -1,12 +1,13 @@
-# Jornada de saves do RetroArch
+# Jornada de saves
 
-A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Cada versão recebe sequência, data, horário, identidade do conteúdo, hash, tempo observado e uma imagem quando o core a disponibiliza. O monitor começa junto do processo do RetroArch e encerra com ele.
+A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Cada versão recebe sequência, data, horário, identidade do conteúdo, hash, tempo observado e uma imagem quando o emulador a disponibiliza. O monitor acompanha a duração do processo do emulador.
 
 ## Usar durante o jogo
 
 | Ação | Mouse e teclado | Gamepad P1, nomes lógicos SDL |
 | --- | --- | --- |
-| Abrir as gravações | Passe o mouse sobre o cartão esquerdo ou Ctrl + Shift + J | Select + Y |
+| Abrir as gravações | Clique no cartão esquerdo ou use Ctrl + Shift + J | Select + Y |
+| Gravar o estado atual | Clique em Gravar ou use F2 com o painel em foco | Solte Select + Y e pressione Y com o painel aberto |
 | Percorrer | Roda do mouse ou ↑/↓ | Direcional ou analógico esquerdo |
 | Retomar | Clique no cartão ou Enter | A |
 | Favoritar | Coração ou F | X |
@@ -16,9 +17,9 @@ A sessão gerenciada acompanha as gravações do jogo lançado pelo EmuAtlas. Ca
 
 A legenda persistente durante o jogo mostra **P1 Select + Y** e **Ctrl + Shift + J**, inclusive antes da primeira gravação e em janelas sem margem lateral. O cartão compacto destaca um favorito, ou a gravação mais recente. A lista expandida mostra cinco cartões e oferece rolagem. Favoritos vêm primeiro, ordenados do mais recente ao mais antigo dentro do grupo. As demais gravações seguem a mesma ordem temporal. A numeração representa a sequência de versões observadas daquele jogo/core.
 
-As marcações incluem Chefe, Final, Hiperdesafio, Descoberta, Marco, Treino e Fase 1–9999. O editor aceita uma nota de até 500 caracteres. O jogo pausa ao abrir a lista. Fechar libera somente a pausa assumida pelo monitor. Uma pausa previamente aplicada pelo usuário continua sob seu controle ao fechar a lista. Escolher Retomar solicita explicitamente a continuação do jogo. Enquanto a lista captura a entrada, o roteador neutraliza as portas do jogo e exige soltura dos comandos ao retornar.
+As marcações incluem Chefe, Final, Hiperdesafio, Descoberta, Marco, Treino e Fase 1–9999. O editor aceita uma nota de até 500 caracteres. Abrir o histórico solicita pausa imediatamente. Fechar sem carregar só libera a pausa iniciada pelo histórico. Enquanto a lista captura a entrada, o roteador neutraliza as portas do jogo e exige soltura dos comandos ao retornar.
 
-A interface usa grafite, dourado discreto, contraste de texto e animação curta. O cartão ocupa a lateral esquerda, dimensionada pela janela e pela proporção da captura. Em janelas sem margem estimada, uma pequena entrada Saves abre a lista. A lista expandida pode cobrir parte do jogo durante a pausa. `emuatlas_reduce_motion = "true"` na configuração RetroArch reduz as animações.
+O cartão de saves ocupa a lateral esquerda, dimensionada pela janela e pela proporção da captura. Em janelas sem margem estimada, uma pequena entrada Saves abre a lista. O painel de controles do RetroArch usa apenas a margem direita estimada pelo modo de vídeo e fica oculto quando ela é insuficiente. Durante a retomada, o thumbnail do state fica fixo na área renderizada com a geometria OpenGL do perfil gerenciado. Se a captura faltar ou a sessão usar uma geometria que não pode ser determinada, o carregamento usa a tela do emulador em pausa.
 
 ## Armazenamento portátil
 
@@ -52,6 +53,8 @@ python3 tools/roms/save_journey.py --system-id sms \
 
 O monitor usa o stdin privado do processo filho. O perfil efêmero habilita comandos, thumbnails, slots progressivos, ausência de poda e flush de bateria a cada cinco segundos. `config_save_on_exit=false` mantém essas opções restritas à sessão. A configuração de screenshots e os atalhos nativos continuam disponíveis pela configuração vigente.
 
+Gravar envia `SAVE_STATE` ao processo monitorado. A interface só confirma a ação depois que o monitor encontra e valida os bytes nativos gravados. Se a confirmação não chegar no prazo, a interface informa isso e o monitor continua acompanhando a sessão.
+
 As pastas de saves/states são observadas a cada 750 ms, com estabilização e verificação integral do arquivo. O monitor reconhece os nomes exatos do conteúdo e os caminhos declarados pelo RetroArch dentro das raízes canônicas. Arquivos existentes são importados gradualmente. A troca de conteúdo pelo menu interno suspende a captura da entrada original.
 
 | Informação | Evidência e limite |
@@ -77,9 +80,10 @@ RASTATE v1 é validado por estrutura, memória e terminador. Contêineres RZIP v
 2. Solicitar e preservar um novo state do momento corrente.
 3. Copiar a versão selecionada para um slot nativo temporário alto, depois da cópia de segurança.
 4. Registrar a intenção e publicar sem sobrescrita, com hash verificado e sincronização em disco.
-5. Solicitar LOAD_STATE_SLOT e aguardar callback nativo, ausência de erro e status posterior.
-6. Solicitar continuação atrás da imagem centralizada, aguardar PLAYING em dois ciclos posteriores e fazer a transição suave para os frames restaurados.
-7. Limpar apenas a cópia derivada de carregamento sob assinatura e hash correspondentes.
+5. Solicitar `LOAD_STATE_SLOT` em pausa e aguardar callback nativo, ausência de erro e status posterior.
+6. Solicitar `FRAMEADVANCE` para renderizar o primeiro quadro restaurado, ainda em pausa.
+7. Retirar a captura e a lista, depois solicitar a retomada do jogo.
+8. Limpar apenas a cópia derivada de carregamento sob assinatura e hash correspondentes.
 
 Uma recusa tenta recuperar o momento anterior e informa o resultado. Uma solicitação nativa já enviada continua aguardando confirmação, pois a API não fornece cancelamento seguro. Após interrupção, a próxima sessão reconcilia cópias de carregamento registradas. Arquivos divergentes são preservados. Versões históricas permanecem disponíveis.
 
@@ -91,7 +95,37 @@ A integração visual usa o roteador Linux/KDE existente. O caminho sem esse rot
 
 O ensaio automatizado local usa RetroArch 1.22.2 instalado, core libretro próprio, conteúdo sintético, vídeo nulo e UI em Xvfb. O teste verifica bytes serializados, SRAM, thumbnail, retomada do contador original e primeiro frame posterior. As capturas do ensaio mostram a interface com conteúdo sintético. As matrizes locais de telas cobrem 16:10, 16:9, 4:3, 5:4, ultrawide e retrato.
 
-## Referências upstream
+## MAME no launcher Linux/KDE
+
+Em jogos cujo driver declara suporte a states, **Select + Y** abre o histórico em pausa. **Y** grava a partir do jogo pausado, **A** restaura a versão selecionada e **B** fecha o histórico. O painel usa thumbnails do vídeo emulado. A retomada preserva o estado atual, valida a mídia e a versão, carrega o buffer nativo e deixa o MAME apresentar o primeiro quadro restaurado antes de devolver a entrada. A retomada usa a tela nativa em pausa enquanto a geometria dos layouts MAME carece de identificação.
+
+Os buffers criados pelo histórico ficam em `emulator/data/MAME/states/journey/<game_id>/`. Slots `.sta` e gravações internas permanecem no fluxo nativo. A ponte Lua usa um diretório privado por sessão com ações fixas. O ensaio com o MAME 0.289 confirmou gravação, miniatura e retomada no Pong e em um cartucho sintético de NES com o vídeo nulo. O aceite com janela, controle físico e outros drivers continua pendente. [API Lua do MAME](https://docs.mamedev.org/luascript/ref-core.html)
+
+## Outras integrações
+
+### melonDS e Flycast
+
+O launcher Linux pode selecionar builds com a ponte EmuAtlas do melonDS 1.1 e do Flycast 2.7. As fontes da ponte ficam em `tools/roms/native-save-bridges/`. `prepare.py` aplica a integração a um checkout isolado na revisão upstream fixada. A ponte troca comandos em um diretório privado da sessão e só confirma o histórico depois de identificar a mídia em execução. O launcher seleciona um build instalado quando o manifesto ao lado do binário confirma o protocolo e o SHA-256. O lançamento padrão continua disponível enquanto o manifesto estiver ausente.
+
+| Runtime | Binário em `emulator/linux/` | Protocolo no `save-bridge.json` |
+| --- | --- | --- |
+| melonDS | `melonds/melonDS-save-bridge` | `melonDS-1.1-emuatlas-1` |
+| Flycast | `flycast/flycast-save-bridge` | `Flycast-2.7-emuatlas-1` |
+
+O histórico usa `emulator/data/MelonDS/states/journey/` ou `emulator/data/Flycast/states/journey/`. A retomada usa o quadro mostrado pelo próprio emulador. O painel lateral de controles fica oculto durante essas sessões porque a área de jogo depende do layout nativo. O melonDS captura as duas telas no renderizador de software e preserva o caminho do save de cartucho. O Flycast só disponibiliza a ponte quando a sessão aceita save states, com a interface de pausa nativa fechada, GGPO desativado e modo hardcore inativo. [melonDS 1.1](https://github.com/melonDS-emu/melonDS/blob/1.1/src/frontend/qt_sdl/EmuThread.cpp), [Flycast 2.7](https://github.com/flyinghead/flycast/blob/v2.7/core/ui/mainui.cpp)
+
+O ensaio isolado do melonDS 1.1 no Steam Deck usou um cartucho sintético e confirmou estado estável em pausa, gravação SQLite com PNG 256×384, preservação do momento anterior ao carregamento e retomada. O build Linux usa Qt/XWayland no lançamento gerenciado. O teste com os botões físicos e a composição da janela continua pendente.
+
+O ensaio do Flycast 2.7 no Steam Deck usou um jogo de Dreamcast em CHD, OpenGL e o caminho de entrada do menu com P1 simulado. Select + Y confirmou a pausa em 101 ms, duas capturas em pausa produziram o mesmo state, Y gravou o histórico SQLite com PNG 640×480 e A restaurou o state preservado antes de retomar. O teste com os botões físicos e a validação com Vulkan continuam pendentes.
+
+### Integrações pendentes
+
+- Dolphin tem pausa e save states na própria interface. A integração depende de confirmar os resultados no processo em execução. [Dolphin State](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/Core/State.h)
+- PCSX2 aceita pedidos por slot via PINE, mas o retorno do protocolo confirma o envio à thread da VM, antes da conclusão do carregamento. A integração precisa da confirmação da VM. [PCSX2 PINE](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/PINE.cpp)
+- DuckStation expõe a restauração e a atualização de vídeo ao código interno. Falta comprovar um canal externo com confirmação na versão instalada. [DuckStation System](https://github.com/stenzek/duckstation/blob/master/src/core/system.h)
+- PPSSPP usa callbacks internos na conclusão de saves. O canal de controle para o launcher precisa expor essa confirmação. [PPSSPP SaveState](https://github.com/hrydgard/ppsspp/blob/master/Core/SaveState.cpp)
+
+## Referências upstream do RetroArch
 
 - RetroArch command interface e comandos de sessão. [Documentação oficial](https://docs.libretro.com/development/retroarch/network-control-interface/)
 - Implementação de comandos na versão ensaiada. [command.c](https://github.com/libretro/RetroArch/blob/69a4f0ea1e/command.c)

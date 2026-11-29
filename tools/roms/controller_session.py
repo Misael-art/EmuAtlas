@@ -679,6 +679,11 @@ class Session:
         import romtool
         romtool.write_manifest(self.manifest)
 
+    def prepare_assignment(self):
+        self.focus.fresh.wait(.5)
+        self.scan(dock_mode(self.focus.current[3]))
+        self.last_scan = time.monotonic()
+
     def controller_rows(self):
         mobile = {r['controller_id']: r for r in getattr(getattr(self, 'mobile', None), 'clients', [])}
         return [{**row, 'controller_id': device_key(row), 'routable': row['path'] in self.source_maps,
@@ -783,7 +788,12 @@ class Session:
                 try: self.inputs[path] = self.evdev.InputDevice(path)
                 except OSError: continue
         signature = tuple((r['path'], r['kind'], device_key(r), r.get('device_cookie')) for r in rows)
-        if signature != self.source_signature:
+        missing_mapping = any(r["kind"] in {"deck", "external"} and r["path"] not in self.source_maps
+                              for r in rows)
+        if signature != self.source_signature or missing_mapping:
+            previous_mappings = self.manifest.get("source_mappings")
+            previous_unmapped = self.manifest.get("unmapped_controllers")
+            previous_ambiguous = self.manifest.get("ambiguous_steam_virtuals")
             mappings=source_gamepads()
             self.source_signature=signature
             for row in rows:
@@ -797,9 +807,12 @@ class Session:
             self.manifest['source_mappings']=[{'name':r['name'],'mapping':self.source_maps[r['path']]}
                 for r in rows if r['path'] in self.source_maps]
             self.manifest['ambiguous_steam_virtuals']=sum(r['kind']=='deck_virtual' for r in rows)
-            if self.manifest['unmapped_controllers']:
+            if self.manifest['unmapped_controllers'] and self.manifest['unmapped_controllers'] != previous_unmapped:
                 print('[CONTROLE] Há controle sem mapeamento SDL seguro; preservado para diagnóstico, teclado mantido.',flush=True)
-            self.save()
+            if (self.manifest["source_mappings"] != previous_mappings
+                    or self.manifest["unmapped_controllers"] != previous_unmapped
+                    or self.manifest["ambiguous_steam_virtuals"] != previous_ambiguous):
+                self.save()
         try:
             self.preferences = load_preferences(self.root)
         except (ValueError, OSError) as exc:
@@ -952,6 +965,8 @@ class Session:
             self.keyboard_down.clear()
             self.keyboard_state.clear()
             self.dialog_down.clear()
+        if focused and not self.last_focus:
+            self.wait_for_release.update(path for path in self.assigned if path)
         if self.exit_pending and self.focus.current[2] and focused:
             self.was_exit_dialog=True
         elif self.was_exit_dialog and focused:
@@ -1060,7 +1075,10 @@ class Session:
         if getattr(self, 'feedback', None):
             try:
                 geometry = getattr(self, 'journey_geometry', self.focus.geometry) if ui_focus else self.focus.geometry
-                self.feedback.update(focused, geometry, now)
+                if getattr(self, "journey", None):
+                    self.feedback.update(focused, geometry, now, side_gutter=self.journey.side_gutter(geometry))
+                else:
+                    self.feedback.update(focused, geometry, now)
                 if journey_ui:
                     journey_ui.update(focused, geometry, now)
             except Exception as exc:
@@ -1112,6 +1130,9 @@ def run(root, system_id, command, env, attach=None, remaining=None, owned_childr
     child = None
     status='preparation_failed'
     try:
+        # The launcher still has its KDE output before the game makes its window.
+        # Seed the player order on that output instead of starting as handheld.
+        session.prepare_assignment()
         combined = dict(env)
         combined.update({k:v for k,v in session.env.items() if k.startswith(('SDL_', 'EMULATION_'))})
         if system_id == 'ps5' and str(root/'emulator/linux/ps5pcem/game-run') in command:
@@ -1124,18 +1145,32 @@ def run(root, system_id, command, env, attach=None, remaining=None, owned_childr
             'controller-prepare', '--system-id', system_id, '--require-gamepad'], env=combined, check=True)
         journey = None
         context = combined.get('EMUATLAS_RETROARCH_JOURNEY')
-        if context:
+        mame_context = combined.get('EMUATLAS_MAME_JOURNEY')
+        native_context = combined.get('EMUATLAS_NATIVE_JOURNEY')
+        if context or (mame_context or native_context) and session.feedback:
             try:
-                from save_journey import RetroArchSession
-                journey = RetroArchSession(root, json.loads(context), session.directory)
+                if context:
+                    from save_journey import RetroArchSession
+                    journey = RetroArchSession(root, json.loads(context), session.directory,
+                                               visual_handoff=session.feedback is not None)
+                elif mame_context:
+                    from mame_save_journey import MameJourney
+                    journey = MameJourney(root, json.loads(mame_context), session.directory)
+                else:
+                    from native_save_journey import NativeSaveJourney
+                    journey = NativeSaveJourney(root, json.loads(native_context), session.directory)
                 command = journey.prepare(command)
+                combined.update(getattr(journey, "launch_environment", {}))
                 session.journey = journey
                 session.manifest['save_journey'] = str(journey.store.directory.relative_to(root))
             except (OSError, ValueError) as exc:
                 session.manifest['save_journey_error'] = str(exc)
                 print('[SAVES] Histórico indisponível: ' + str(exc), flush=True)
+                if journey:
+                    journey.close()
                 journey = None
-        io = {'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT, 'bufsize': 0} if journey else {}
+        io = {'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT,
+              'bufsize': 0} if journey and context else {}
         child = subprocess.Popen(command, env=combined, **io)
         if journey:
             journey.attach(child)

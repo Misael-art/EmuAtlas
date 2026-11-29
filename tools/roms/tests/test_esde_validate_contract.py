@@ -3,12 +3,69 @@ import contextlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from tools.roms import romtool, esde_media
+
+
+class EsdeLauncherTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.frontend = self.root / "frontend/ES-DE"
+        self.frontend.mkdir(parents=True)
+        launcher = Path(__file__).resolve().parents[3] / "frontend/ES-DE/launch.sh"
+        shutil.copyfile(launcher, self.frontend / "launch.sh")
+        (self.frontend / "structure-frontend.py").touch()
+
+    def launch(self, *args):
+        env = dict(os.environ, ESDE_DISPLAY_INDEX="1", ESDE_NONINTERACTIVE="1",
+                   ESDE_APPDATA_DIR=str(self.frontend / "UserData"))
+        return subprocess.run(["bash", str(self.frontend / "launch.sh"), *args], cwd=self.root,
+                              env=env, capture_output=True, text=True, timeout=10)
+
+    def test_launcher_repairs_aliases_and_checks_only_esde_library(self):
+        tools = self.root / "tools/roms"
+        tools.mkdir(parents=True)
+        (tools / "romtool.py").write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "if sys.argv[1:] == ['media', 'esde', 'aliases', 'ensure']:\n"
+            "    Path('alias-ready').touch()\n"
+            "else:\n"
+            "    assert sys.argv[1:] == ['media', 'session', 'recover']\n"
+            "    assert Path('esde-checked').is_file()\n"
+            "    sys.exit('recovery-reached')\n"
+        )
+        (tools / "portable_emulator.py").write_text(
+            "from pathlib import Path\n"
+            "assert Path('alias-ready').is_file(), 'alias preparation must run first'\n"
+            "Path('projection-ready').touch()\n"
+        )
+        (self.frontend / "configure-rom-directory.py").write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "assert sys.argv[1:] == ['--check'], 'ES-DE must not preflight Skraper outputs'\n"
+            "assert Path('projection-ready').is_file()\n"
+            "Path('esde-checked').touch()\n"
+        )
+        result = self.launch()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("recovery-reached", result.stderr)
+
+    def test_version_uses_appimage_extraction_without_preparing_library(self):
+        appimage = self.frontend / "ES-DE_x64_SteamDeck.AppImage"
+        appimage.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "$APPIMAGELAUNCHER_DISABLE" "$@"\n')
+        appimage.chmod(0o755)
+        result = self.launch("--version")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         [str(self.frontend), "1", "--appimage-extract-and-run", "--version"])
+        self.assertFalse((self.frontend / "UserData").exists())
 
 
 class EsdeValidateContractTests(unittest.TestCase):
