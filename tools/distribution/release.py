@@ -29,6 +29,12 @@ FORBIDDEN = {"roms", "bios", "saves", "media", "UserData", "emulator", "quaranti
 # Documentation SVGs are reviewed text sources, included only by the explicit allowlist.
 EXTENSIONS = {".py", ".sh", ".json", ".md", ".js", ".html", ".css", ".yml", ".txt", ".svg"}
 CODE_EXCEPTIONS = {"tools/roms/skraper/launch.sh", "emulator/linux/eden-nx2/eden-nx2-launch", "emulator/launch.sh", "emulator/launch.cmd", "emulator/README.md"}
+NATIVE_SAVE_SOURCES = {
+    "tools/roms/mame-save-journey.lua",
+    "tools/roms/native-save-bridges/bridge.hpp",
+    "tools/roms/native-save-bridges/flycast.inc",
+    "tools/roms/native-save-bridges/melonds.inc",
+}
 
 
 def inspect_source(root, entry):
@@ -44,7 +50,8 @@ def inspect_source(root, entry):
     p = safe_path(root, source)
     if not p.is_file() or p.stat().st_size > 16 * 1024 * 1024:
         raise ValueError(f"Fonte ausente/grande: {source}")
-    if p.suffix not in EXTENSIONS and p.name not in {".gitignore", "LICENSE"} and source not in CODE_EXCEPTIONS:
+    if (p.suffix not in EXTENSIONS and p.name not in {".gitignore", "LICENSE"}
+            and source not in CODE_EXCEPTIONS and source not in NATIVE_SAVE_SOURCES):
         raise ValueError(f"Tipo não distribuível: {source}")
     data = p.read_bytes()
     text = data.decode("utf-8")

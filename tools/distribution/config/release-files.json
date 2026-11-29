@@ -752,10 +752,6 @@
       "target": "tools/roms/tests/test_save_journey.py"
     },
     {
-      "source": "tools/roms/tests/launcher_fixture.py",
-      "target": "tools/roms/tests/launcher_fixture.py"
-    },
-    {
       "source": "tools/roms/docs/save-journey.md",
       "target": "tools/roms/docs/save-journey.md"
     },
